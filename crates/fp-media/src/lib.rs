@@ -50,6 +50,7 @@ pub use frame::{ColorInfo, PixelLayout, Q10cPicture, SharedPicture, VideoFrame};
 pub use info::{MediaInfo, StreamInfo, StreamKind};
 pub use player::{LastJump, Player, PlayerConfig, PlayerState, Restart, Stats, Timeline, Tracks};
 pub use subtitle::Cue;
+pub use v4l2::free_steam_browser_decoder;
 
 use fp_ffmpeg_sys as ff;
 
@@ -130,6 +131,11 @@ pub struct SessionHolders {
     /// Steam holds the encoder to record or stream, and the stream would fit
     /// without it.
     pub recording_blocks: bool,
+    /// Helper processes of Steam's browser hold decoder sessions (a video
+    /// in Steam's menus, even a paused or hidden one), and the stream would
+    /// fit without them: [`free_steam_browser_decoder`] ends them, and
+    /// Steam starts them again.
+    pub browser_blocks: bool,
 }
 
 /// Turns a negative FFmpeg return code into an [`Error`].

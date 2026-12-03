@@ -474,6 +474,9 @@ pub enum Action {
     PlayUpNext,
     /// Hides Skip intro, Skip credits or Up next until its part is over.
     HideSkip,
+    /// Ends Steam's browser helpers holding the hardware decoder and reopens
+    /// the video.
+    FreeDecoder,
     Quit,
     /// Quit and start again, to run an installed update.
     Restart,
@@ -1081,6 +1084,8 @@ pub struct UiState {
     )>,
     pub open_error: Option<String>,
     pub opening: Option<String>,
+    /// Free decoder was pressed and Steam's browser helpers are being ended.
+    pub freeing_decoder: bool,
     /// A jump over a damaged stretch of video has held the picture long
     /// enough to notice.
     pub skipping_damaged: bool,
@@ -1175,6 +1180,7 @@ impl Default for UiState {
             download_counts: None,
             open_error: None,
             opening: None,
+            freeing_decoder: false,
             skipping_damaged: false,
             skip: None,
             toast: None,

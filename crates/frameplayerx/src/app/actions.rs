@@ -369,6 +369,7 @@ impl App {
                     p.skips.hide();
                 }
             }
+            Action::FreeDecoder => self.free_decoder(),
         }
     }
 

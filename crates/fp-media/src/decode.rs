@@ -1034,6 +1034,13 @@ impl Decoder {
             unsafe { ff::avcodec_parameters_free(&mut par) };
             return Err(Error::Unsupported("codec parameters copy".into()));
         }
+        let holders = match why {
+            Error::HardwareBusy(_, h) => Some(h.clone()),
+            _ if why.to_string().to_ascii_lowercase().contains("memory") => {
+                Some(native.dec.memory_holders())
+            }
+            _ => None,
+        };
         drop(native);
         let next = Self::open_with(par, self.time_base, hw, false);
         // SAFETY: our copy; open_with copied what it needs.
@@ -1043,6 +1050,11 @@ impl Decoder {
         self.name = std::mem::take(&mut next.name);
         self.hardware = next.hardware;
         self.hardware_error = (!next.hardware).then(|| why.to_string());
+        self.hardware_holders = if next.hardware {
+            Default::default()
+        } else {
+            holders.unwrap_or_else(|| std::mem::take(&mut next.hardware_holders))
+        };
         self.replay = startup.into();
         log::info!("now decoding with {}", self.name);
         Ok(())

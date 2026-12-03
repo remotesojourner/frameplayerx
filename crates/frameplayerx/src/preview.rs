@@ -550,19 +550,23 @@ impl Sim {
                 self.run_frames(3)?;
             }
             // The notice for software decoding falling behind, as a 10-bit
-            // VP9 video gets it.
+            // VP9 video gets it, or `slow-decode browser` for Free decoder.
             Some("slow-decode") => {
+                let browser = parts.get(1) == Some(&"browser");
                 if let Some(p) = &mut self.app.playback {
                     let v = p.player.info().video_stream().cloned();
                     if let Some(mut v) = v {
-                        v.codec = "vp9".into();
+                        v.codec = if browser { "hevc" } else { "vp9" }.into();
                         v.bit_depth = 10;
                         v.pixel_format = "yuv420p10le".into();
                         p.notice = Some(crate::playback::slow_decode_notice(
                             &v,
                             true,
-                            None,
-                            &Default::default(),
+                            browser.then_some("hardware decoder busy: no room"),
+                            &fp_media::SessionHolders {
+                                browser_blocks: browser,
+                                ..Default::default()
+                            },
                         ));
                     }
                 }

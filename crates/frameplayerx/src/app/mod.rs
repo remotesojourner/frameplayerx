@@ -257,6 +257,9 @@ pub struct App {
     pub playback: Option<Playback>,
     open_seq: u64,
     reopen_tracks: bool,
+    /// `open_seq` of a reopen after Free decoder: says how it went once
+    /// opened, and doesn't offer Free decoder again if it still fell back.
+    freed_decoder_open: Option<u64>,
     subtitle_search: subtitle_search::Service,
     /// When the video being opened was asked for.
     open_started: Instant,
@@ -497,6 +500,7 @@ impl App {
             playback: None,
             open_seq: 0,
             reopen_tracks: false,
+            freed_decoder_open: None,
             subtitle_search,
             open_started: Instant::now(),
             open_hidden: false,
