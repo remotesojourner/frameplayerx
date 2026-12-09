@@ -963,7 +963,7 @@ impl Converter {
                 }
                 for (i, out) in outputs.iter().enumerate().take(2) {
                     let info = vk::DescriptorImageInfo::default()
-                        .image_view(out.views[0])
+                        .image_view(out.level0)
                         .image_layout(vk::ImageLayout::GENERAL);
                     let get = vk::DescriptorGetInfoEXT::default()
                         .ty(vk::DescriptorType::STORAGE_IMAGE)

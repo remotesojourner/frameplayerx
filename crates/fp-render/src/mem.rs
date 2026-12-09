@@ -256,6 +256,91 @@ pub fn range(base_mip: u32, mips: u32) -> vk::ImageSubresourceRange {
     }
 }
 
+/// Blits level 0 of `image`, `size` across, down its `mips` levels, each
+/// half the one before, and leaves every level shader-readable. Level 0 is
+/// in the layout `from` gives, after the access it gives; the levels below
+/// it are written over whatever they held.
+pub fn generate_mips(
+    gpu: &Gpu,
+    cmd: vk::CommandBuffer,
+    image: vk::Image,
+    size: (u32, u32),
+    mips: u32,
+    from: (vk::ImageLayout, (vk::PipelineStageFlags2, vk::AccessFlags2)),
+) {
+    let d = &gpu.device;
+    barrier(
+        gpu,
+        cmd,
+        image,
+        range(0, 1),
+        from.0,
+        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        from.1,
+        TRANSFER_READ,
+    );
+    let (mut mw, mut mh) = (size.0 as i32, size.1 as i32);
+    for level in 1..mips {
+        let (nw, nh) = ((mw / 2).max(1), (mh / 2).max(1));
+        barrier(
+            gpu,
+            cmd,
+            image,
+            range(level, 1),
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            SHADER_READ,
+            TRANSFER_WRITE,
+        );
+        let sub = |l| vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            mip_level: l,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let blit = vk::ImageBlit {
+            src_subresource: sub(level - 1),
+            src_offsets: [vk::Offset3D::default(), vk::Offset3D { x: mw, y: mh, z: 1 }],
+            dst_subresource: sub(level),
+            dst_offsets: [vk::Offset3D::default(), vk::Offset3D { x: nw, y: nh, z: 1 }],
+        };
+        // SAFETY: recording; levels are in the right layouts.
+        unsafe {
+            d.cmd_blit_image(
+                cmd,
+                image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[blit],
+                vk::Filter::LINEAR,
+            );
+        };
+        barrier(
+            gpu,
+            cmd,
+            image,
+            range(level, 1),
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            TRANSFER_WRITE,
+            TRANSFER_READ,
+        );
+        mw = nw;
+        mh = nh;
+    }
+    barrier(
+        gpu,
+        cmd,
+        image,
+        range(0, mips),
+        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        TRANSFER_READ,
+        SHADER_READ,
+    );
+}
+
 /// One image layout transition (synchronization2).
 #[allow(clippy::too_many_arguments)]
 pub fn barrier(

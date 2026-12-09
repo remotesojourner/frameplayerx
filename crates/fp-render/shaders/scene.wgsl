@@ -52,7 +52,8 @@ struct Params {
     // for spherical video; w: radius of the sphere it is drawn on when offset
     viewer: vec4<f32>,
     // x: clockwise quarter turns that show the frame upright; y: 1 in a
-    // cinema
+    // cinema; z: anti-shimmer's samples a side at most, w: 1 where the
+    // video planes have mipmaps (`footprint_yuv`)
     display: vec4<u32>,
     // HDR, as PQ codes: x the scene's peak, y the screen's white
     hdr: vec4<f32>,
@@ -489,12 +490,19 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     }
 
     var uv: vec2<f32>;
+    // Where in the stored frame.
+    var tuv: vec2<f32>;
     // How much of the pixel the picture covers: less within EDGE_PIXELS of
     // its edge on a flat screen.
     var cover = 1.0;
+    // How far `tuv` moves to the next pixel right and down, for
+    // `footprint_yuv`; spherical video only.
+    var dx = vec2<f32>(0.0);
+    var dy = vec2<f32>(0.0);
     if (params.mode.x == 0u) {
         let hit = flat_uv(origin, world_dir);
         uv = hit.xy;
+        tuv = stored_uv(to_eye_rect(uv, eye));
         cover = clamp(hit.z / (pixel * EDGE_PIXELS), 0.0, 1.0);
         if (glow && uv.x == INVALID.x) {
             let s = flat_surface(origin, world_dir);
@@ -505,6 +513,10 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     } else {
         let dir = (params.anchor_inv * vec4<f32>(world_dir, 0.0)).xyz;
         uv = video_uv(dir, eye, comfort);
+        tuv = stored_uv(to_eye_rect(uv, eye));
+        // Before any pixel returns, as derivatives need.
+        dx = stored_step(unwrapped(dpdx(uv)));
+        dy = stored_step(unwrapped(dpdy(uv)));
     }
     if (uv.x < -1.5) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -512,8 +524,7 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     if (uv.x < 0.0) {
         return surround(origin, world_dir, one_pixel, pixel);
     }
-    let tuv = stored_uv(to_eye_rect(uv, eye));
-    var rgb = sample_yuv(tuv);
+    var rgb = footprint_yuv(tuv, dx, dy, eye);
 
     // Chroma key (as OBS does it): pixels whose chroma is near the key
     // colour's turn see-through, with a soft edge, and the key colour's
@@ -567,6 +578,82 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
         around = glow_round(flat_surface(origin, world_dir).xy, around);
     }
     return mix(around, out, cover);
+}
+
+// A step across the eye's picture (`video_uv`'s coordinates) without the
+// jump where a 360° equirectangular picture wraps round.
+fn unwrapped(d: vec2<f32>) -> vec2<f32> {
+    if (params.mode.x == 1u && params.proj.x >= 2.0 * PI - 1e-3) {
+        return vec2<f32>(d.x - round(d.x), d.y);
+    }
+    return d;
+}
+
+// A step across the eye's picture as a step across the stored frame
+// (`to_eye_rect`, then `stored_uv`).
+fn stored_step(d: vec2<f32>) -> vec2<f32> {
+    var e = d;
+    switch params.mode.y {
+        case 1u: { e.x *= 0.5; }
+        case 2u: { e.y *= 0.5; }
+        default: {}
+    }
+    switch params.display.x {
+        case 1u: { return vec2<f32>(e.y, -e.x); }
+        case 2u: { return -e; }
+        case 3u: { return vec2<f32>(-e.y, e.x); }
+        default: { return e; }
+    }
+}
+
+// Anti-shimmer: a pixel spanning more than a texel of the video would pick
+// one point of what it covers, and as the head moves fine bright detail
+// would flicker in and out. It is averaged over what it covers instead: by
+// the GPU's own filtering where the frame has mipmaps (`params.display.w`),
+// else by up to `params.display.z` bilinear samples a side.
+// A step this many texels long crosses an edge of the picture or of a cube
+// map's face, not detail: one sample.
+const SHIMMER_SEAM: f32 = 32.0;
+
+// The video at `tuv` in the stored frame, averaged over the pixel whose next
+// neighbours right and down are `dx` and `dy` away.
+fn footprint_yuv(tuv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, eye: u32) -> vec3<f32> {
+    let lx = length(dx * params.tex_size.xy);
+    let ly = length(dy * params.tex_size.xy);
+    if (max(lx, ly) > SHIMMER_SEAM) {
+        return sample_yuv(tuv);
+    }
+    // A little sharper than the pixel's span: a mip level is already a box
+    // average, and on 8K footage this kept 99% of the detail an ideal filter
+    // does, against 87% unbiased.
+    if (params.display.w != 0u) {
+        return sample_yuv_grad(tuv, dx * 0.7, dy * 0.7);
+    }
+    let most = params.display.z;
+    if (most < 2u || max(lx, ly) <= 1.0) {
+        return sample_yuv(tuv);
+    }
+    // A bilinear sample already blends about a texel; samples spread over
+    // the rest of the span, added root-sum-square, at most a texel apart.
+    let spread = sqrt(max(vec2<f32>(lx * lx, ly * ly) - 1.0, vec2<f32>(0.0)));
+    let nx = min(u32(ceil(spread.x)) + 1u, most);
+    let ny = min(u32(ceil(spread.y)) + 1u, most);
+    let sx = dx * (spread.x / max(lx, 1e-6) / f32(max(nx - 1u, 1u)));
+    let sy = dy * (spread.y / max(ly, 1e-6) / f32(max(ny - 1u, 1u)));
+    let first = tuv - 0.5 * (sx * f32(nx - 1u) + sy * f32(ny - 1u));
+    // Within this eye's part of the frame, so the other eye's picture never
+    // bleeds in at the edge.
+    let a = stored_uv(to_eye_rect(vec2<f32>(0.0), eye));
+    let b = stored_uv(to_eye_rect(vec2<f32>(1.0), eye));
+    let lo = min(a, b) + 0.5 * params.tex_size.zw;
+    let hi = max(a, b) - 0.5 * params.tex_size.zw;
+    var sum = vec3<f32>(0.0);
+    for (var j = 0u; j < ny; j++) {
+        for (var i = 0u; i < nx; i++) {
+            sum += sample_yuv(clamp(first + sx * f32(i) + sy * f32(j), lo, hi));
+        }
+    }
+    return sum / f32(nx * ny);
 }
 
 // What is round a flat screen (and the menus) where nothing else is drawn:

@@ -56,6 +56,12 @@ fn sample_yuv(uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(dot(params.yuv_r.xyz, yuv), dot(params.yuv_g.xyz, yuv), dot(params.yuv_b.xyz, yuv));
 }
 
+// A decoder's buffer has no mipmaps, so `params.display.w` is 0 and this
+// is never asked for.
+fn sample_yuv_grad(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
+    return sample_yuv(uv);
+}
+
 fn luma_at(uv: vec2<f32>) -> f32 {
     return luma_tp10(uv) * params.yuv_offset.w;
 }

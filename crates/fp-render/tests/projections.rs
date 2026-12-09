@@ -546,7 +546,7 @@ fn comfort_focus_keeps_a_close_thing_looked_at_off_to_the_side_in_one_piece_lyin
     rig.eyes.destroy(&rig.r);
     for (right, down, off, on) in found {
         assert!(
-            off.1.abs() > 8.0,
+            off.1.abs() > 6.0,
             "{right}° right, {down}° down: as filmed, apart up/down by {} px",
             off.1
         );

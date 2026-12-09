@@ -323,6 +323,8 @@ pub(crate) struct FrameDesc {
     pub height: u32,
     pub layout: PixelLayout,
     pub color: ColorInfo,
+    /// The planes' mip levels below their full size hold this frame.
+    pub mips: bool,
 }
 
 /// YUV → RGB matrix with range expansion folded in, plus offsets.
@@ -414,6 +416,12 @@ pub(crate) fn set_comfort_focus(
         p.relief[e] = Vec4::from(Quat::from_axis_angle(up, side * relief));
     }
 }
+
+/// Anti-shimmer's samples a side at most for a pixel of spherical video that
+/// spans several of the video's texels, where the frame has no mipmaps
+/// (scene.wgsl's `footprint_yuv`); 1 with anti-shimmer off
+/// ([`crate::Renderer::set_anti_shimmer`]).
+pub(crate) const ANTI_SHIMMER_TAPS: u32 = 3;
 
 /// The scene's parameters for `video`, a flat picture's `crop` (left and
 /// right, top and bottom) left off its screen.
@@ -553,7 +561,12 @@ pub(crate) fn build(
             0.0,
         ),
         viewer: glam::vec3(0.0, s.height, -s.forward).extend(SPHERE_RADIUS),
-        display: [turns, cinema.is_some() as u32, 0, 0],
+        display: [
+            turns,
+            cinema.is_some() as u32,
+            ANTI_SHIMMER_TAPS,
+            frame.is_some_and(|f| f.mips) as u32,
+        ],
         hdr: hdr_levels(crate::hdr::DEFAULT_PEAK),
         tp10: Vec4::ZERO,
         tp10_uv: Vec4::ZERO,
@@ -726,6 +739,7 @@ mod tests {
                 transfer: Transfer::Sdr,
                 wide_gamut: false,
             },
+            mips: false,
         };
         let sp_fsbs = build(
             &make_video(StereoLayout::SideBySide),
@@ -781,6 +795,7 @@ mod tests {
                 transfer: Transfer::Sdr,
                 wide_gamut: false,
             },
+            mips: false,
         };
         let screen = |rotation, pixel_aspect| {
             let video = VideoParams {
@@ -821,6 +836,7 @@ mod tests {
                     transfer: Transfer::Sdr,
                     wide_gamut: false,
                 },
+                mips: false,
             };
             let p = build(&video, Some(&frame), [Mat4::IDENTITY; 2], [0.0; 2]);
             p.screen.x / p.screen.y
@@ -858,6 +874,7 @@ mod tests {
                     transfer: Transfer::Sdr,
                     wide_gamut: false,
                 },
+                mips: false,
             };
             let p = build(&video, Some(&frame), [Mat4::IDENTITY; 2], crop);
             (p.screen.x / p.screen.y, Vec2::new(p.crop.x, p.crop.y))

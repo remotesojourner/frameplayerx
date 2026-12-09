@@ -37,6 +37,42 @@ fn plane_formats(layout: PixelLayout) -> Option<Vec<vk::Format>> {
     })
 }
 
+/// Mip levels below a plane's full size at most: down to a sixteenth.
+const PLANE_MIPS: u32 = 5;
+
+/// Mip levels for planes in `formats`, the largest `size` across, so
+/// anti-shimmer can average a pixel spanning several texels over them
+/// (scene.wgsl's `footprint_yuv`): where the GPU blits and filters every
+/// format; else 1.
+fn plane_mips(gpu: &Gpu, formats: &[vk::Format], (w, h): (u32, u32)) -> u32 {
+    let need = vk::FormatFeatureFlags::BLIT_SRC
+        | vk::FormatFeatureFlags::BLIT_DST
+        | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+    let blits = formats.iter().all(|&f| {
+        // SAFETY: valid physical device.
+        unsafe {
+            gpu.instance
+                .get_physical_device_format_properties(gpu.pdev, f)
+        }
+        .optimal_tiling_features
+        .contains(need)
+    });
+    if blits {
+        (32 - w.max(h).leading_zeros()).min(PLANE_MIPS)
+    } else {
+        1
+    }
+}
+
+/// Usage plane images need for `mips` levels besides `usage`.
+fn with_mips(usage: vk::ImageUsageFlags, mips: u32) -> vk::ImageUsageFlags {
+    if mips > 1 {
+        usage | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST
+    } else {
+        usage
+    }
+}
+
 fn frame_key(f: &VideoFrame) -> u64 {
     f.id
 }
@@ -130,7 +166,8 @@ impl VideoPlanes {
     /// the size or layout changes. Returns true when images were recreated
     /// (descriptor sets must be rewritten). A Dolby Vision picture the CPU
     /// uploads is turned into BT.2020 PQ by `dovi`, the pass and this set's
-    /// index in it.
+    /// index in it. With `anti_shimmer`, the planes' mip levels are filled.
+    #[allow(clippy::too_many_arguments)]
     pub fn upload(
         slot: &mut Option<VideoPlanes>,
         gpu: &Gpu,
@@ -139,9 +176,10 @@ impl VideoPlanes {
         garbage: &mut Vec<Image>,
         converter: Option<&Converter>,
         dovi: Option<(&mut DoviPlanes, usize)>,
+        anti_shimmer: bool,
     ) -> Result<bool> {
         if frame.layout == PixelLayout::Q10c {
-            return Self::upload_q10c(slot, gpu, cmd, frame, garbage, converter);
+            return Self::upload_q10c(slot, gpu, cmd, frame, garbage, converter, anti_shimmer);
         }
         let Some(formats) = plane_formats(frame.layout) else {
             return Err(Error::Unsupported(
@@ -174,20 +212,22 @@ impl VideoPlanes {
                 old.release(gpu, garbage);
             }
             let mut images = Vec::new();
+            let mips = plane_mips(gpu, &formats, (frame.width, frame.height));
             for (p, &f) in planes.iter().zip(&formats) {
+                let usage = vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_DST
+                    | if storage {
+                        vk::ImageUsageFlags::STORAGE
+                    } else {
+                        vk::ImageUsageFlags::empty()
+                    };
                 images.push(Image::new(
                     gpu,
                     p.width,
                     p.height,
                     &[f],
-                    vk::ImageUsageFlags::SAMPLED
-                        | vk::ImageUsageFlags::TRANSFER_DST
-                        | if storage {
-                            vk::ImageUsageFlags::STORAGE
-                        } else {
-                            vk::ImageUsageFlags::empty()
-                        },
-                    1,
+                    with_mips(usage, mips),
+                    mips.min(32 - p.width.max(p.height).leading_zeros()),
                     "video plane",
                 )?);
             }
@@ -210,6 +250,7 @@ impl VideoPlanes {
                     height: frame.height,
                     layout: frame.layout,
                     color: frame.color,
+                    mips: false,
                 },
                 key: None,
                 staging: Some(staging),
@@ -343,8 +384,29 @@ impl VideoPlanes {
         {
             s.desc.color = crate::dovi::COLOR;
         }
+        s.fill_mips(gpu, cmd, anti_shimmer);
         s.key = Some(frame_key(frame));
         Ok(recreated)
+    }
+
+    /// Fills the planes' mip levels from the frame just written to their
+    /// full size, which the eye passes are next to read, while anti-shimmer
+    /// is `on`; [`FrameDesc::mips`] says whether they were.
+    pub(crate) fn fill_mips(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, on: bool) {
+        self.desc.mips = on && self.images.iter().all(|i| i.mips > 1);
+        if !self.desc.mips {
+            return;
+        }
+        for img in &self.images {
+            mem::generate_mips(
+                gpu,
+                cmd,
+                img.image,
+                (img.extent.width, img.extent.height),
+                img.mips,
+                (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, mem::SHADER_READ),
+            );
+        }
     }
 
     /// Converts a Q10C frame into P010 planes on the GPU.
@@ -355,6 +417,7 @@ impl VideoPlanes {
         frame: &VideoFrame,
         garbage: &mut Vec<Image>,
         converter: Option<&Converter>,
+        anti_shimmer: bool,
     ) -> Result<bool> {
         let Some(conv) = converter else {
             return Err(Error::Unsupported(
@@ -419,6 +482,7 @@ impl VideoPlanes {
         } else {
             frame.color
         };
+        s.fill_mips(gpu, cmd, anti_shimmer);
         s.key = Some(frame_key(frame));
         Ok(recreated)
     }
@@ -443,24 +507,29 @@ impl VideoPlanes {
         if let Some(old) = slot.take() {
             old.release(gpu, garbage);
         }
-        let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE;
+        let formats = [vk::Format::R16_UNORM, vk::Format::R16G16_UNORM];
+        let mips = plane_mips(gpu, &formats, (frame.width, frame.height));
+        let usage = with_mips(
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+            mips,
+        );
         let (cw, ch) = (frame.width.div_ceil(2), frame.height.div_ceil(2));
         let mut images = vec![Image::new(
             gpu,
             frame.width,
             frame.height,
-            &[vk::Format::R16_UNORM],
+            &[formats[0]],
             usage,
-            1,
+            mips,
             "video plane",
         )?];
         match Image::new(
             gpu,
             cw,
             ch,
-            &[vk::Format::R16G16_UNORM],
+            &[formats[1]],
             usage,
-            1,
+            mips.min(32 - cw.max(ch).leading_zeros()),
             "video plane",
         ) {
             Ok(uv) => images.push(uv),
@@ -476,6 +545,7 @@ impl VideoPlanes {
                 height: frame.height,
                 layout: frame.layout,
                 color: frame.color,
+                mips: false,
             },
             key: None,
             staging: None,

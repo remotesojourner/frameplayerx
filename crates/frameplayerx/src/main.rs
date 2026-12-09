@@ -627,6 +627,7 @@ fn run_xr(args: &Args) -> Result<(), Error> {
                 log::warn!("eye pictures {} across: {e}", want.eye_resolution);
             }
             renderer.set_foveation(want.foveation);
+            renderer.set_anti_shimmer(want.anti_shimmer);
             display = Some(want);
         }
         if timing_since.elapsed() > Duration::from_secs(10) && !frame_ms.is_empty() {

@@ -272,7 +272,7 @@ impl DoviPlanes {
             .iter()
             .map(|i| {
                 [vk::DescriptorImageInfo::default()
-                    .image_view(i.views[0])
+                    .image_view(i.level0)
                     .image_layout(vk::ImageLayout::GENERAL)]
             })
             .collect();

@@ -445,6 +445,9 @@ pub struct Renderer {
     pool: vk::CommandPool,
     dpool: vk::DescriptorPool,
     sampler: vk::Sampler,
+    /// The eye passes' sampler: `sampler` with anisotropic filtering, for
+    /// video planes with mipmaps (scene.wgsl's `sample_yuv_grad`).
+    eye_sampler: vk::Sampler,
     scene_layout: vk::DescriptorSetLayout,
     scene_pl: vk::PipelineLayout,
     scene_pipe: vk::Pipeline,
@@ -488,6 +491,8 @@ pub struct Renderer {
     /// Each eye's shading rates, where the GPU takes them.
     rates: Option<RateMaps>,
     foveation: Foveation,
+    /// [`Renderer::set_anti_shimmer`].
+    anti_shimmer: bool,
     /// Where the eyes look, in the play space ([`Renderer::set_gaze`]).
     gaze: Option<Vec3>,
     /// Turns the Dolby Vision pictures the CPU uploads into BT.2020 PQ;
@@ -570,19 +575,25 @@ impl Renderer {
                     None,
                 )
                 .ctx("descriptor pool")?;
-            let sampler = d
+            let sampler_info = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::LINEAR)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                .max_lod(vk::LOD_CLAMP_NONE);
+            let sampler = d.create_sampler(&sampler_info, None).ctx("sampler")?;
+            // 8 at most, to bound its cost.
+            let anisotropy = gpu.max_anisotropy.min(8.0);
+            let eye_sampler = d
                 .create_sampler(
-                    &vk::SamplerCreateInfo::default()
-                        .mag_filter(vk::Filter::LINEAR)
-                        .min_filter(vk::Filter::LINEAR)
-                        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                        .max_lod(vk::LOD_CLAMP_NONE),
+                    &sampler_info
+                        .anisotropy_enable(anisotropy > 1.0)
+                        .max_anisotropy(anisotropy),
                     None,
                 )
-                .ctx("sampler")?;
+                .ctx("eye sampler")?;
 
             // Fewer fragments away from the gaze, where the GPU allows it.
             let foveatable = gpu.shading_rates.is_some();
@@ -705,6 +716,7 @@ impl Renderer {
                 pool,
                 dpool,
                 sampler,
+                eye_sampler,
                 scene_layout,
                 scene_pl,
                 scene_pipe,
@@ -746,6 +758,7 @@ impl Renderer {
                 eye_frames: EyeFrames::default(),
                 rates: RateMaps::new(&gpu, SLOTS),
                 foveation: Foveation::Off,
+                anti_shimmer: true,
                 gaze: None,
                 dovi: crate::dovi::DoviPlanes::new(&gpu, 2),
                 peak: PeakPass::new(&gpu, SLOTS)
@@ -1358,6 +1371,7 @@ impl Renderer {
                 &mut slot.garbage,
                 self.q10c.as_ref(),
                 self.dovi.as_mut().map(|p| (p, target)),
+                self.anti_shimmer,
             ) {
                 Ok(recreated) => {
                     if recreated {
@@ -1420,6 +1434,7 @@ impl Renderer {
                     height: f.height,
                     layout: f.layout,
                     color: f.color,
+                    mips: false,
                 };
                 if slot.shared_bound.map(|(b, _)| b) != Some(p.buffer) || !slot.has_video {
                     slot.scene_set_dirty = true;
@@ -1480,6 +1495,7 @@ impl Renderer {
             height: f.height,
             layout: f.layout,
             color: f.color,
+            mips: false,
         };
         slot.tp10_bound = Some((p.buffer, desc));
         slot.shared_bound = None;
@@ -1552,6 +1568,7 @@ impl Renderer {
         } else {
             f.color
         };
+        set.fill_mips(gpu, slot.cmd, self.anti_shimmer);
         set.key = Some(f.id);
         self.video_cur = target;
         // HDR frames are measured in the converted planes, as copied ones are.
@@ -1907,7 +1924,14 @@ impl Renderer {
             }
             d.cmd_end_rendering(cmd);
         }
-        generate_mips(gpu, cmd, img, pw, ph, mips);
+        mem::generate_mips(
+            gpu,
+            cmd,
+            img,
+            (pw, ph),
+            mips,
+            (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, mem::COLOR_WRITE),
+        );
         // Free textures egui no longer needs (after this frame).
         if let Some(Some(p)) = self.panels.get_mut(panel) {
             p.painted = true;
@@ -1945,7 +1969,7 @@ impl Renderer {
         let ubo = [vk::DescriptorBufferInfo::default()
             .buffer(slot.uniform.buffer)
             .range(vk::WHOLE_SIZE)];
-        let samplers = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        let samplers = [vk::DescriptorImageInfo::default().sampler(self.eye_sampler)];
         let images: Vec<[vk::DescriptorImageInfo; 1]> = views
             .iter()
             .map(|&v| {
@@ -2083,6 +2107,16 @@ impl Renderer {
         }
     }
 
+    /// Averages each pixel of 180° and 360° video over what it covers where
+    /// it spans more than one of the video's pixels, so fine detail doesn't
+    /// sparkle as the head moves (Settings › Display › Anti-shimmer).
+    pub fn set_anti_shimmer(&mut self, on: bool) {
+        if on != self.anti_shimmer {
+            log::info!("anti-shimmer: {}", if on { "on" } else { "off" });
+            self.anti_shimmer = on;
+        }
+    }
+
     /// The direction the eyes look, in the play space, for the next
     /// [`Renderer::draw`]s: foveated eye passes are sharp around it. `None`
     /// (no eye tracking) looks straight ahead through each lens.
@@ -2180,6 +2214,10 @@ impl Renderer {
             && frame_desc.is_some();
         let crop = if flat { self.crop.shown(now) } else { [0.0; 2] };
         let mut p = params::build(&video, frame_desc.as_ref(), inv, crop);
+        if !self.anti_shimmer {
+            p.display[2] = 1;
+            p.display[3] = 0;
+        }
         self.screen_shape = flat.then(|| p.screen.xyz());
         if flat && let Some((_, rect)) = &self.subtitles {
             p.overlay = Vec4::from(*rect);
@@ -3098,81 +3136,6 @@ fn quad_pipeline(
     )
 }
 
-/// Blits level 0 down the mip chain and leaves every level shader-readable.
-fn generate_mips(gpu: &Gpu, cmd: vk::CommandBuffer, image: vk::Image, w: u32, h: u32, mips: u32) {
-    let d = &gpu.device;
-    mem::barrier(
-        gpu,
-        cmd,
-        image,
-        mem::range(0, 1),
-        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-        mem::COLOR_WRITE,
-        mem::TRANSFER_READ,
-    );
-    let (mut mw, mut mh) = (w as i32, h as i32);
-    for level in 1..mips {
-        let (nw, nh) = ((mw / 2).max(1), (mh / 2).max(1));
-        mem::barrier(
-            gpu,
-            cmd,
-            image,
-            mem::range(level, 1),
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            mem::SHADER_READ,
-            mem::TRANSFER_WRITE,
-        );
-        let sub = |l| vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            mip_level: l,
-            base_array_layer: 0,
-            layer_count: 1,
-        };
-        let blit = vk::ImageBlit {
-            src_subresource: sub(level - 1),
-            src_offsets: [vk::Offset3D::default(), vk::Offset3D { x: mw, y: mh, z: 1 }],
-            dst_subresource: sub(level),
-            dst_offsets: [vk::Offset3D::default(), vk::Offset3D { x: nw, y: nh, z: 1 }],
-        };
-        // SAFETY: recording; levels are in the right layouts.
-        unsafe {
-            d.cmd_blit_image(
-                cmd,
-                image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[blit],
-                vk::Filter::LINEAR,
-            );
-        };
-        mem::barrier(
-            gpu,
-            cmd,
-            image,
-            mem::range(level, 1),
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            mem::TRANSFER_WRITE,
-            mem::TRANSFER_READ,
-        );
-        mw = nw;
-        mh = nh;
-    }
-    mem::barrier(
-        gpu,
-        cmd,
-        image,
-        mem::range(0, mips),
-        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        mem::TRANSFER_READ,
-        mem::SHADER_READ,
-    );
-}
-
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.gpu.wait_idle();
@@ -3261,6 +3224,7 @@ impl Drop for Renderer {
             d.destroy_descriptor_set_layout(self.scene_layout, None);
             d.destroy_descriptor_set_layout(self.tex_layout, None);
             d.destroy_sampler(self.sampler, None);
+            d.destroy_sampler(self.eye_sampler, None);
             d.destroy_descriptor_pool(self.dpool, None);
             d.destroy_command_pool(self.pool, None);
         }

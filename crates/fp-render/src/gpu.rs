@@ -101,6 +101,8 @@ pub struct Gpu {
     /// Fragment shading rate attachments, for foveated eye passes
     /// ([`crate::foveation`]).
     pub(crate) shading_rates: Option<ShadingRateCaps>,
+    /// The most anisotropic filtering samplers may ask for; 1 without it.
+    pub(crate) max_anisotropy: f32,
 }
 
 /// What [`crate::foveation`] needs to know of the GPU's shading rates.
@@ -259,11 +261,12 @@ impl Gpu {
         let mut fsr = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default()
             .attachment_fragment_shading_rate(true);
         // SAFETY: valid physical device.
-        let storage_formats = unsafe { instance.get_physical_device_features(pdev) }
-            .shader_storage_image_extended_formats
-            == vk::TRUE;
+        let supported = unsafe { instance.get_physical_device_features(pdev) };
+        let storage_formats = supported.shader_storage_image_extended_formats == vk::TRUE;
+        let anisotropy = supported.sampler_anisotropy == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
-            .shader_storage_image_extended_formats(storage_formats);
+            .shader_storage_image_extended_formats(storage_formats)
+            .sampler_anisotropy(anisotropy);
         let mut dci = vk::DeviceCreateInfo::default()
             .queue_create_infos(&qci)
             .enabled_extension_names(&exts)
@@ -314,6 +317,11 @@ impl Gpu {
                 vk::QUEUE_FAMILY_EXTERNAL
             },
             shading_rates,
+            max_anisotropy: if anisotropy {
+                props.limits.max_sampler_anisotropy.max(1.0)
+            } else {
+                1.0
+            },
         })
     }
 

@@ -14,7 +14,7 @@ or your network.
 - [Subtitles](#subtitles)
 - [Hardware decoding](#hardware-decoding) and
   [server transcoding](#server-transcoding)
-- [Display](#display): refresh rate, resolution and foveated rendering
+- [Display](#display): refresh rate, resolution, foveated rendering and anti-shimmer
 - [Controls](#controls), and [watching lying down](#watching-lying-down)
 - [Passthrough videos](#passthrough-videos)
 - [Haptics](#haptics)
@@ -1323,6 +1323,7 @@ Changes apply at once, also while a video plays.
 | Refresh rate | 72, 90, 120 Hz | 120 Hz |
 | Render resolution | 2160, 3072, 3744 pixels across each eye | 3744 |
 | Foveated rendering | Off, Low, High | Low |
+| Anti-shimmer | On, Off | On |
 
 - **Refresh rate**: at 120 Hz, 24, 30 and 60 fps videos get even frame
   timing. A lower rate gives each frame more time and saves battery.
@@ -1336,6 +1337,11 @@ Changes apply at once, also while a video plays.
   tracking keeps putting your gaze far to the side of where your head
   faces, as it can when it goes wrong, it stays in the middle of each lens.
   Menus and the pointer always keep full detail.
+- **Anti-shimmer**: in 180° and 360° videos, where one pixel of the picture
+  covers several of the video's, it shows their average rather than one of
+  them, so fine bright detail doesn't sparkle as you turn your head. It
+  acts most at 2160 and 3072, when zoomed out and away from where you look;
+  at 3744 the middle of an 8K video is drawn as before.
 
 A picture that hasn't changed isn't drawn again: between a film's own
 frames, or while a video is paused, and while your head and eyes are
