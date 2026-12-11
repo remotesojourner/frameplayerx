@@ -46,9 +46,10 @@ fn noise(p: vec2<f32>) -> f32 {
 }
 
 // Noise that comes back round to where it started after a whole turn
-// `turn` (radians) of `cycles` repeats: no seam behind the viewer.
+// `turn` (radians) of `cycles` repeats: no seam behind the viewer, however
+// far it has drifted.
 fn round_noise(turn: f32, cycles: f32, row: f32) -> f32 {
-    let x = (turn / (2.0 * PI) + 0.5) * cycles;
+    let x = fract(turn / (2.0 * PI) + 0.5) * cycles;
     let a = noise(vec2<f32>(x, row));
     let b = noise(vec2<f32>(x - cycles, row));
     return mix(a, b, smoothstep(cycles - 1.0, cycles, x));
