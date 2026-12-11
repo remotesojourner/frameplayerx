@@ -104,11 +104,19 @@ impl Sky {
         );
     }
 
+    /// Whether the aurora has drifted on since it was last drawn far
+    /// enough to be drawn again ([`REDRAW`]): the eye pictures can't be
+    /// shown again while it shows.
+    pub fn due(&self, now: Instant) -> bool {
+        self.drawn
+            .is_none_or(|at| now.saturating_duration_since(at) >= REDRAW)
+    }
+
     /// Draws the aurora as it is now, before the eye passes sample it, when
-    /// it is due ([`REDRAW`]).
+    /// it is [`Self::due`].
     pub fn record(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer) {
         let now = Instant::now();
-        if self.drawn.is_some_and(|at| now - at < REDRAW) {
+        if !self.due(now) {
             return;
         }
         self.drawn = Some(now);

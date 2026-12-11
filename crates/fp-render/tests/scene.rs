@@ -7,8 +7,8 @@ use fp_media::PixelLayout;
 use fp_render::capture::OffscreenEyes;
 use fp_render::math::{Fov, projection, view};
 use fp_render::{
-    CinemaParams, CinemaRoom, EyeView, Foveation, Gpu, QuadDraw, QuadTexture, Redraw, Renderer,
-    ScreenGlow, SubtitleOverlay, VideoParams,
+    Aurora, CinemaParams, CinemaRoom, EyeView, Foveation, Gpu, QuadDraw, QuadTexture, Redraw,
+    Renderer, ScreenGlow, SubtitleOverlay, VideoParams,
 };
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
@@ -555,6 +555,48 @@ fn eye_pictures_are_shown_again_only_while_nothing_in_them_changes() {
         !step(&mut r, &e, &red, &sphere, 1.62, &[]),
         "the head 1 cm up"
     );
+    e.destroy(&r);
+}
+
+#[test]
+fn the_aurora_drifts_on_while_nothing_else_changes() {
+    let Some((mut r, mut e)) = setup() else {
+        return;
+    };
+    let green = frame(160, 90, |_, _| [0, 255, 0]);
+    let mut p = params(
+        Projection::Flat,
+        StereoLayout::Mono,
+        ViewSettings::default(),
+    );
+    p.screen_pose = Mat4::from_translation(Vec3::new(0.0, 1.6, -4.0));
+    p.background = [0.0, 0.0, 0.0, 1.0];
+    assert!(!step(&mut r, &e, &green, &p, 1.6, &[]), "the first frame");
+    // Longer than the aurora's steps, well short of how long the same
+    // pictures may be shown.
+    let wait = Duration::from_millis(60);
+    std::thread::sleep(wait);
+    assert!(
+        step(&mut r, &e, &green, &p, 1.6, &[]),
+        "a plain background stays as it was"
+    );
+    p.aurora = Some(Aurora {
+        floor: Some(0.0),
+        centre: Vec3::ZERO,
+        turn: Quat::IDENTITY,
+        lights: 1.0,
+        lights_down: 1.0,
+    });
+    assert!(
+        !step(&mut r, &e, &green, &p, 1.6, &[]),
+        "the aurora appears"
+    );
+    std::thread::sleep(wait);
+    assert!(
+        !step(&mut r, &e, &green, &p, 1.6, &[]),
+        "the aurora drifts on"
+    );
+    assert_eq!(r.take_eye_frames().drawn(Redraw::Aurora), 1);
     e.destroy(&r);
 }
 
