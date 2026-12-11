@@ -808,6 +808,7 @@ impl App {
         self.settings.source_pins.remove(id);
         self.settings.clear_play_all_limit(id);
         self.settings.set_queue_all(id, true);
+        self.settings.set_catalog_folders(id, false);
         self.ui.unlocked_sources.remove(id);
         self.close_source_view(id);
         let _ = std::fs::remove_file(fp_sources::FeedLibrary::cache_path(id));

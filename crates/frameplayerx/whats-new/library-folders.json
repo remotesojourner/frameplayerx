@@ -1,0 +1,9 @@
+{
+  "kind": "feat",
+  "en": "Jellyfin and Emby libraries can be browsed by their folders: press Folders under a library's title to see its folders and videos as they are on the server, and Videos to go back. Each server remembers your choice.",
+  "de": "Jellyfin- und Emby-Bibliotheken lassen sich nach ihren Ordnern durchsuchen: Wählen Sie unter dem Titel einer Bibliothek Ordner, um ihre Ordner und Videos so zu sehen, wie sie auf dem Server liegen, und Videos, um zurückzukehren. Jeder Server merkt sich Ihre Wahl.",
+  "es": "Ahora puedes explorar las bibliotecas de Jellyfin y Emby por sus carpetas: pulsa Carpetas bajo el título de una biblioteca para ver sus carpetas y vídeos tal como están en el servidor, y Vídeos para volver. Cada servidor recuerda tu elección.",
+  "fr": "Les bibliothèques Jellyfin et Emby se parcourent désormais par dossiers : appuyez sur Dossiers sous le titre d’une bibliothèque pour voir ses dossiers et ses vidéos tels qu’ils sont sur le serveur, et sur Vidéos pour revenir. Chaque serveur retient votre choix.",
+  "ja": "JellyfinとEmbyのライブラリをフォルダーごとに見られるようになりました。ライブラリのタイトルの下にある「フォルダー」を押すと、サーバー上のとおりにフォルダーと動画が表示され、「映像」で元に戻ります。選択はサーバーごとに記憶されます。",
+  "zh-CN": "现在可以按文件夹浏览 Jellyfin 和 Emby 媒体库：在媒体库标题下方按“文件夹”，即可按服务器上的原样查看其中的文件夹和视频，按“视频”返回。每个服务器都会记住你的选择。"
+}

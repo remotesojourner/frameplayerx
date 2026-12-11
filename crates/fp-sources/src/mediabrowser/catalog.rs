@@ -145,16 +145,11 @@ impl MbFilter {
 impl MbQuery {
     /// Path and query string of `/Users/{user}/Items` for this listing.
     pub(crate) fn path(&self, user: &str) -> String {
+        let (sort_by, sort_order) = self.sort_params();
         let mut q = format!(
-            "/Users/{user}/Items?Recursive={}&SortBy={}&SortOrder={}&StartIndex={}&Limit={}\
-             &Fields={LIST_FIELDS}&{IMAGES}&EnableTotalRecordCount=true",
-            self.recursive,
-            self.sort.api(),
-            if self.descending {
-                "Descending"
-            } else {
-                "Ascending"
-            },
+            "/Users/{user}/Items?Recursive={}&SortBy={sort_by}&SortOrder={sort_order}\
+             &StartIndex={}&Limit={}&Fields={LIST_FIELDS}&{IMAGES}&EnableTotalRecordCount=true",
+            self.recursive(),
             self.start,
             self.limit.max(1),
         );
@@ -174,13 +169,41 @@ impl MbQuery {
         q + &self.filter_params()
     }
 
+    /// Whether the listing looks inside sub-folders: a folder's search
+    /// does, as Jellyfin's does whatever it is asked (Emby's doesn't).
+    fn recursive(&self) -> bool {
+        self.recursive || (self.folders_first && !self.search.trim().is_empty())
+    }
+
+    /// `SortBy` and `SortOrder`. Folders first sorts by `IsFolder` (folders
+    /// lowest) before the order asked for; the servers take an order per
+    /// field, so each field of that order is given its direction.
+    fn sort_params(&self) -> (String, String) {
+        let order = if self.descending {
+            "Descending"
+        } else {
+            "Ascending"
+        };
+        if !self.folders_first || self.sort == MbSort::Random {
+            return (self.sort.api().to_string(), order.to_string());
+        }
+        let fields = self.sort.api().split(',').count();
+        (
+            format!("IsFolder,{}", self.sort.api()),
+            std::iter::once("Ascending")
+                .chain(std::iter::repeat_n(order, fields))
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+
     /// The listing's every item, shuffled by the server, as ids alone: what
     /// a shuffle pages through, so each item comes once.
     pub(crate) fn shuffled_path(&self, user: &str) -> String {
         let mut q = format!(
             "/Users/{user}/Items?Recursive={}&SortBy=Random&EnableImages=false\
              &EnableUserData=false&EnableTotalRecordCount=false",
-            self.recursive,
+            self.recursive(),
         );
         if let Some(p) = &self.parent {
             q += &format!("&ParentId={}", encode_form_value(p));
@@ -1048,6 +1071,7 @@ mod tests {
         assert_eq!(MbQuery::children(&libs[2]).types, [MbKind::Series]);
         assert_eq!(MbQuery::children(&libs[1]).types.len(), 4);
         assert!(MbQuery::children(&libs[0]).recursive);
+        assert!(!MbQuery::children(&libs[0]).folders_first);
     }
 
     #[test]
@@ -1080,6 +1104,48 @@ mod tests {
         }
         let all = MbQuery::default().path("u1");
         assert!(!all.contains("ParentId") && !all.contains("Filters") && !all.contains("Search"));
+    }
+
+    #[test]
+    fn a_library_by_its_folders_lists_its_top_folder_folders_first() {
+        let lib = parse_item(
+            &json!({"Id": "lib", "Name": "VR", "Type": "CollectionFolder", "CollectionType": "homevideos"}),
+            BASE,
+        )
+        .unwrap();
+        let q = MbQuery {
+            sort: MbSort::Added,
+            descending: true,
+            ..MbQuery::folders(&lib)
+        };
+        let p = q.path("u1");
+        for part in [
+            "Recursive=false",
+            "ParentId=lib",
+            "SortBy=IsFolder,DateCreated,SortName&SortOrder=Ascending,Descending,Descending",
+        ] {
+            assert!(p.contains(part), "{part} missing from {p}");
+        }
+        assert!(!p.contains("IncludeItemTypes"), "{p}");
+        // Its search looks through its sub-folders too.
+        let found = MbQuery {
+            search: "beach".into(),
+            ..q
+        };
+        assert!(found.path("u1").contains("Recursive=true&"));
+        // A folder in it opens the same way; a shuffle mixes them.
+        let folder = parse_item(&json!({"Id": "f", "Type": "Folder"}), BASE).unwrap();
+        let inside = MbQuery::children(&folder);
+        assert!(inside.folders_first && !inside.recursive);
+        let shuffled = MbQuery {
+            sort: MbSort::Random,
+            ..inside
+        };
+        assert!(
+            shuffled
+                .path("u1")
+                .contains("SortBy=Random&SortOrder=Ascending&")
+        );
     }
 
     #[test]

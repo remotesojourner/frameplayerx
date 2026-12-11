@@ -278,6 +278,8 @@ pub struct CatalogQuery {
     pub types: Vec<CatalogKind>,
     /// Look inside sub-folders too.
     pub recursive: bool,
+    /// Folders before everything else, each part in the order asked for.
+    pub folders_first: bool,
     /// Words to search for; empty lists everything.
     pub search: String,
     pub sort: CatalogSort,
@@ -313,6 +315,7 @@ impl Default for CatalogQuery {
             parent: None,
             types: Vec::new(),
             recursive: false,
+            folders_first: false,
             search: String::new(),
             sort: CatalogSort::Name,
             descending: false,
@@ -383,6 +386,17 @@ impl CatalogQuery {
             parent: Some(item.id.clone()),
             types: types.to_vec(),
             recursive: item.kind == CatalogKind::Library,
+            folders_first: item.kind == CatalogKind::Folder,
+            ..CatalogQuery::default()
+        }
+    }
+
+    /// What a library lists by its folders: what is in its top folder,
+    /// folders first, each opening as [`CatalogQuery::children`] does.
+    pub fn folders(library: &CatalogItem) -> CatalogQuery {
+        CatalogQuery {
+            parent: Some(library.id.clone()),
+            folders_first: true,
             ..CatalogQuery::default()
         }
     }
@@ -428,6 +442,8 @@ pub struct CatalogCapabilities {
     pub width_filter: bool,
     pub people: bool,
     pub tags: bool,
+    /// Libraries can be listed by their folders ([`CatalogQuery::folders`]).
+    pub folders: bool,
 }
 
 impl Default for CatalogCapabilities {
@@ -437,6 +453,7 @@ impl Default for CatalogCapabilities {
             width_filter: true,
             people: true,
             tags: true,
+            folders: true,
         }
     }
 }

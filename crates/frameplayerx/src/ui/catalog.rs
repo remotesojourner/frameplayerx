@@ -93,6 +93,8 @@ pub struct Grid {
     pub base_tags: Vec<String>,
     /// Sorted or filtered anew: the grid goes back to its top.
     pub to_top: bool,
+    /// The library the page lists, by its titles or by its folders.
+    pub library: Option<Box<CatalogItem>>,
 }
 
 /// A grid's genres, years, studios and tags, asked for when its Filters
@@ -127,7 +129,30 @@ impl Grid {
             filters_open: false,
             lists: Default::default(),
             to_top: false,
+            library: None,
         }
+    }
+
+    /// Whether the page lists its library by its folders.
+    fn by_folders(&self) -> bool {
+        self.library.is_some() && !self.query.recursive
+    }
+
+    /// Lists the page's library by its folders or by its titles, keeping
+    /// the search, sort and filters.
+    fn list_by_folders(&mut self, folders: bool) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        let to = if folders {
+            CatalogQuery::folders(library)
+        } else {
+            CatalogQuery::children(library)
+        };
+        self.query.types = to.types;
+        self.query.recursive = to.recursive;
+        self.query.folders_first = to.folders_first;
+        self.facets = Facets::Unasked;
     }
 
     fn on(&self) -> Vec<On> {
@@ -770,6 +795,10 @@ pub fn page(
     }
     let mut refresh = false;
     let mut play_all: Option<Go> = None;
+    let by_folders = match &p.body {
+        Body::Grid(g) if caps.folders && g.library.is_some() => Some(g.by_folders()),
+        _ => None,
+    };
     let back = page::trail_header(ui, trail, None, |ui| {
         refresh = widgets::icon_button(ui, icons::ARROWS_CLOCKWISE, 44.0, false)
             .tip(tr!("feed-refresh"))
@@ -798,8 +827,36 @@ pub fn page(
             *typed = Some(Instant::now());
         }
     });
+    // Videos or Folders, as on a local library's page.
+    let mut list_by: Option<bool> = None;
+    if let Some(folders) = by_folders {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if widgets::chip_icon(ui, Some(icons::FILM_STRIP), tr!("local-videos"), !folders)
+                .clicked()
+                && folders
+            {
+                list_by = Some(false);
+            }
+            if widgets::chip_icon(ui, Some(icons::FOLDERS), tr!("local-folders"), folders).clicked()
+                && !folders
+            {
+                list_by = Some(true);
+            }
+        });
+        ui.add_space(8.0);
+    }
     if let Some(go) = play_all {
         follow(v, source, j, go);
+        return back;
+    }
+    if let Some(folders) = list_by
+        && let Some(Body::Grid(g)) = j.pages.last_mut().map(|p| &mut p.body)
+    {
+        v.settings.set_catalog_folders(source, folders);
+        g.list_by_folders(folders);
+        let load = Load::Grid(g.restart());
+        follow(v, source, j, Go::Reload(load));
         return back;
     }
     if refresh {
@@ -998,7 +1055,7 @@ fn follow(v: &mut View, source: &str, j: &mut CatalogView, go: Go) {
         }
         Go::Open(item) => {
             let seq = v.state.next_seq();
-            let (load, body) = page_for(item);
+            let (load, body) = page_for(item, v.settings.catalog_folders(source));
             ask(v, seq, load);
             j.open(seq, body);
         }
@@ -1016,9 +1073,9 @@ fn follow(v: &mut View, source: &str, j: &mut CatalogView, go: Go) {
     }
 }
 
-/// What opening a library, collection, folder, series or season loads,
-/// and the page that shows it.
-fn page_for(item: CatalogItem) -> (Load, Body) {
+/// What opening a library (by its folders when `folders`), collection,
+/// folder, series or season loads, and the page that shows it.
+fn page_for(item: CatalogItem, folders: bool) -> (Load, Body) {
     match item.kind {
         CatalogKind::Series | CatalogKind::Season => {
             let (id, season) = if item.kind == CatalogKind::Season {
@@ -1049,12 +1106,18 @@ fn page_for(item: CatalogItem) -> (Load, Body) {
             (load, body)
         }
         _ => {
+            let library = item.kind == CatalogKind::Library;
             let query = CatalogQuery {
                 limit: PAGE,
-                ..CatalogQuery::children(&item)
+                ..if library && folders {
+                    CatalogQuery::folders(&item)
+                } else {
+                    CatalogQuery::children(&item)
+                }
             };
-            let body = Body::Grid(Box::new(Grid::new(item.name.clone(), query.clone())));
-            (Load::Grid(query), body)
+            let mut grid = Grid::new(item.name.clone(), query.clone());
+            grid.library = library.then(|| Box::new(item));
+            (Load::Grid(query), Body::Grid(Box::new(grid)))
         }
     }
 }
@@ -2105,6 +2168,38 @@ mod tests {
             vec![item("show", CatalogKind::Series)],
             1
         )));
+    }
+
+    #[test]
+    fn a_library_switches_between_its_titles_and_its_folders() {
+        let library = CatalogItem {
+            collection_type: Some("movies".into()),
+            ..item("films", CatalogKind::Library)
+        };
+        let grid_of = |body: Body| match body {
+            Body::Grid(g) => g,
+            _ => panic!("not a grid"),
+        };
+        let mut g = grid_of(page_for(library.clone(), false).1);
+        assert!(g.query.recursive && !g.by_folders());
+        assert_eq!(g.query.types, [CatalogKind::Movie]);
+        g.query.search = "blade".into();
+        g.query.sort = CatalogSort::Added;
+        g.facets = Facets::Got(CatalogFacets::default());
+        g.list_by_folders(true);
+        let q = g.restart();
+        assert!(g.by_folders() && q.folders_first && q.types.is_empty());
+        assert_eq!(q.parent.as_deref(), Some("films"));
+        assert_eq!((q.search.as_str(), q.sort), ("blade", CatalogSort::Added));
+        assert!(matches!(g.facets, Facets::Unasked), "its own filters");
+        g.list_by_folders(false);
+        assert_eq!(g.query.types, [CatalogKind::Movie]);
+        // Remembered for the source, a library opens by its folders; a
+        // folder in it isn't a library, so it has no choice.
+        let g = grid_of(page_for(library, true).1);
+        assert!(g.by_folders() && g.query.limit == PAGE);
+        let folder = grid_of(page_for(item("dir", CatalogKind::Folder), true).1);
+        assert!(folder.library.is_none() && folder.query.folders_first);
     }
 
     #[test]

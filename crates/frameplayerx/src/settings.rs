@@ -238,6 +238,10 @@ pub struct Settings {
     /// others.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub(crate) queue_all_off: std::collections::BTreeSet<String>,
+    /// Media servers whose libraries open by their folders (Folders on a
+    /// library's page); the others open by their titles.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(crate) catalog_folders: std::collections::BTreeSet<String>,
 }
 
 /// How far the control bar, the Adjust panel beside it and the performance
@@ -439,6 +443,7 @@ impl Default for Settings {
             source_pins: Default::default(),
             play_all_limits: Default::default(),
             queue_all_off: Default::default(),
+            catalog_folders: Default::default(),
         }
     }
 }
@@ -508,6 +513,19 @@ impl Settings {
             self.queue_all_off.remove(source);
         } else {
             self.queue_all_off.insert(source.to_owned());
+        }
+    }
+
+    /// Whether `source`'s libraries open by their folders.
+    pub fn catalog_folders(&self, source: &str) -> bool {
+        self.catalog_folders.contains(source)
+    }
+
+    pub fn set_catalog_folders(&mut self, source: &str, on: bool) {
+        if on {
+            self.catalog_folders.insert(source.to_owned());
+        } else {
+            self.catalog_folders.remove(source);
         }
     }
 
@@ -690,6 +708,23 @@ mod tests {
 
         settings.set_queue_all("smb", true);
         assert!(settings.queue_all_off.is_empty());
+    }
+
+    #[test]
+    fn libraries_open_by_their_titles_until_a_source_picks_folders() {
+        let mut settings = Settings::default();
+        assert!(!settings.catalog_folders("jf"));
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(saved.get("catalog_folders").is_none());
+
+        settings.set_catalog_folders("jf", true);
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(restored.catalog_folders("jf"));
+        assert!(!restored.catalog_folders("emby"));
+
+        settings.set_catalog_folders("jf", false);
+        assert!(settings.catalog_folders.is_empty());
     }
 
     #[test]

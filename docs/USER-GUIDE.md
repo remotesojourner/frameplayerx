@@ -392,8 +392,15 @@ its dashboard, under *Libraries › Display*. Emby has no *Folders* library.
 Poster grids are searched, sorted (title, date added, release date,
 rating, length, last watched, shuffle) and filtered by the server:
 unwatched, in progress, favorites, and **Filters** for genres, decades,
-resolution, studios and tags. Series open by season and episode, each
-episode opened on its own followed in [Up next](#up-next-and-playlists) by
+resolution, studios and tags. A library opens as **Videos**, everything
+in it of its kind wherever it is filed; **Folders**, under the page's
+title, lists the folders and videos in it as they are on the server
+instead, folders first, each folder opening the same way, whether or
+not the server shows a *Folders* library. Each source remembers which you
+chose. In Folders, a search looks through the folder
+you are in and its subfolders; sorting and filters cover the folder
+itself, and **Play all** plays the videos in it. Series open by season
+and episode, each episode opened on its own followed in [Up next](#up-next-and-playlists) by
 the next, with [Skip intro, Skip recap and Skip credits](#skipping-intros-recaps-and-credits)
 where the server marks them. A video's
 details have the story, cast, genres and tags (tap a tag to see everything

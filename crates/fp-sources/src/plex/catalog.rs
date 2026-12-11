@@ -432,6 +432,7 @@ impl Catalog for PlexSource {
             width_filter: false,
             people: false,
             tags: false,
+            folders: false,
         }
     }
 
