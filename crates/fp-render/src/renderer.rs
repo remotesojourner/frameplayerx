@@ -96,10 +96,12 @@ pub enum Redraw {
     Looked,
     /// The same pictures were shown for as long as they may be.
     Waited,
+    /// The aurora drifted on.
+    Aurora,
 }
 
 impl Redraw {
-    const ALL: [Redraw; 10] = [
+    const ALL: [Redraw; 11] = [
         Redraw::First,
         Redraw::NewFrame,
         Redraw::Changed,
@@ -110,6 +112,7 @@ impl Redraw {
         Redraw::Turned,
         Redraw::Looked,
         Redraw::Waited,
+        Redraw::Aurora,
     ];
 
     fn label(self) -> &'static str {
@@ -124,6 +127,7 @@ impl Redraw {
             Redraw::Turned => "head turned",
             Redraw::Looked => "gaze moved",
             Redraw::Waited => "waited",
+            Redraw::Aurora => "aurora",
         }
     }
 }
@@ -2394,6 +2398,7 @@ impl Renderer {
                 .collect(),
         };
         let still = Still::of(eyes, self.gaze, now);
+        let aurora = p.env.x > 0.5 && self.sky.as_ref().is_some_and(|sky| sky.due(now));
         let redraw = if want_focus {
             Some(Redraw::Focus)
         } else {
@@ -2401,7 +2406,8 @@ impl Renderer {
                 None => Some(Redraw::First),
                 Some((then, at)) => then
                     .differs(&shows)
-                    .or_else(|| moved(at, &still, self.foveation != Foveation::Off)),
+                    .or_else(|| moved(at, &still, self.foveation != Foveation::Off))
+                    .or_else(|| aurora.then_some(Redraw::Aurora)),
             }
         };
         self.planned = Some(Planned {
