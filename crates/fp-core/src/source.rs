@@ -202,6 +202,13 @@ pub struct Entry {
     /// Emby keep it per user (0 when not started or watched to the end).
     #[serde(default)]
     pub resume: Option<f64>,
+    /// How far it was watched, 0 to 1, for its row in a folder: its
+    /// server's word, else the watch history's. Not kept, as it changes.
+    #[serde(skip)]
+    pub progress: Option<f32>,
+    /// Watched to the end, by the same word.
+    #[serde(skip)]
+    pub played: bool,
     /// What the source says about it: Jellyfin's overview, a scene's
     /// description.
     #[serde(default)]
@@ -300,6 +307,8 @@ impl Entry {
             subtitles: Vec::new(),
             markers: Vec::new(),
             resume: None,
+            progress: None,
+            played: false,
             description: None,
             tags: Vec::new(),
             segments: Vec::new(),

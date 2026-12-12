@@ -101,7 +101,13 @@ settings-perf-panel-desc = Why a video might stutter: frames drawn and shown, th
 settings-trigger = Trigger
 settings-trigger-desc = Click; on empty space, show or hide the controls
 settings-grip-trigger = Hold grip + trigger
-settings-grip-trigger-desc = Drag the picture to move it
+settings-grip-trigger-desc = Swing the picture, or a panel you hold, round you, tilting it to face you
+settings-grip-panel = Grip on a panel or flat screen
+settings-grip-panel-desc = Move it round you and straight up or down (a screen while the controls show)
+settings-grip-corner = Grip on a flat screen's corner
+settings-grip-corner-desc = Make the screen bigger or smaller (while the controls show)
+settings-holding-stick = Thumbstick while holding
+settings-holding-stick-desc = Forward / back pushes the panel or picture away or brings it closer
 settings-both-grips = Both grips
 # What holding both grips does.
 settings-both-grips-desc = Recenter
@@ -125,6 +131,8 @@ settings-fisheye-presets-desc = The angles offered under Fisheye lens. Add one f
 # Before the fisheye presets: the angle a video gets when Fisheye is picked for it.
 settings-fisheye-start = Fisheye starts at
 settings-video-position-desc = Where videos start. A video you adjust in the player keeps its own.
+# Settings › Video position, beside Put back: "this panel" is the browse panel it is on.
+settings-placement-desc = Where a flat screen, the control bar, the adjust panel, this panel and the performance overlay start.
 settings-picture-desc = How videos look until you adjust them. A video you adjust in the player keeps its own.
 adjust-preset-rename = Rename
 adjust-preset-delete = Delete
@@ -133,12 +141,12 @@ settings-flat-videos = Flat videos
 settings-screen-distance = Screen distance
 settings-screen-width = Screen width
 settings-screen-width-desc = Its longer side: a portrait video's height.
+settings-screen-height = Screen height
 settings-screen-curvature = Screen curvature
 settings-crop-bars = Crop black bars
 settings-crop-bars-desc = A video with black bars gets a screen of its own shape. If the picture or subtitles reach into the bars, the screen opens out to fit them.
 settings-vr-videos = 180° and 360° videos
 settings-all-videos = All videos
-settings-3d-videos = 3D videos
 settings-height = Height
 settings-height-desc = Raise or lower yourself in videos without their own.
 settings-background = Background
@@ -156,11 +164,15 @@ background-colour = Colour
 background-classic = Classic
 # Short: a chip. A modern cinema room with neon lights and leather recliners.
 background-luxe = Luxe
+# Short: a chip. A night sky with northern lights over a dark floor.
+background-aurora = Aurora
+background-aurora-desc = A tiled platform at your real floor's height, floating in a starry night sky with northern lights all round the horizon, round flat videos and the menus. A screen stays just above the floor. Your room replaces it while it shows.
+settings-background-others-desc = The colour round 180° and 360° videos.
 background-room-desc = Around flat videos as they play. Your room replaces it while it shows.
-settings-cinema = Cinema
-settings-cinema-desc = These apply to every video that plays in a cinema, and to nothing else.
+settings-dimming = Dimming
+settings-dimming-desc = These apply to every video that plays with the aurora or in a cinema, and to nothing else.
 settings-lights-playing = Lights while playing
-settings-lights-playing-desc = How much of the cinema's light stays on while a video plays. At 0% even the exit signs go out, and only the screen shows.
+settings-lights-playing-desc = How much of the aurora's or the cinema's light stays on while a video plays. At 0% even the stars and the exit signs go out, and only the screen shows.
 settings-dimming-time = Dimming time
 settings-dimming-time-desc = How long the lights take to go down when a video starts. They still come up quickly when you pause.
 # Short: a chip.
@@ -186,6 +198,14 @@ settings-subtitle-size = Subtitle size
 settings-subtitle-size-desc = How big subtitles look, at any depth.
 settings-subtitle-height = Subtitle height
 settings-subtitle-height-desc = How far above or below the middle of the picture subtitles sit.
+settings-subtitle-colour = Subtitle colour
+# Under the subtitle colour: what it applies to.
+subtitle-colour-desc = For text subtitles: styled and picture subtitles keep their own colours.
+# Colours offered for subtitles.
+colour-white = White
+colour-yellow = Yellow
+colour-green = Green
+colour-cyan = Cyan
 settings-your-room = Your room
 settings-show-room = Show your room
 settings-show-room-desc = Around flat videos and the menus.
@@ -413,6 +433,9 @@ player-autoplay = Autoplay the next video
 player-speed = Speed
 # The time of day ($now) and when the video playing ends at its speed ($end), above the control bar: 22:05  ·  Ends at 23:23.
 player-clock-end = { $now }  ·  Ends at { $end }
+# Over the battery icon beside the clock: how full the headset's battery is ($percent, 0 to 100).
+battery-level = Battery { $percent }%
+battery-charging = Battery { $percent }%, charging
 # A tooltip on the video's length after the seek bar, which pressing swaps for how much is left: $time is that, as 1:18:45.
 player-remaining-tip = Remaining { $time }
 # A tooltip on how much of the video is left after the seek bar, which pressing swaps for its length: $time is that, as 1:42:10.
@@ -488,7 +511,9 @@ adjust-pitch = Pitch
 adjust-roll = Roll
 adjust-zoom = Zoom
 adjust-height-desc = Raise or lower yourself in the scene.
+adjust-screen-height-desc = Raise or lower the screen.
 adjust-position-hint = Or hold a grip and the trigger and drag the picture; press the thumbstick to undo. Right grip and thumbstick up / down changes your height.
+adjust-position-hint-flat = Or grip the picture and move your hand to move the screen round you and straight up or down, or pull the trigger too to swing it; grip a corner to make it bigger or smaller. While you hold it, the thumbstick pushes it away or brings it closer. Press the thumbstick to undo.
 adjust-comfort-focus = Comfort focus
 adjust-comfort-focus-desc = Keeps what you look at in one piece when you tilt your head or lie down, and softens its depth when it's close.
 adjust-depth = Depth
@@ -560,6 +585,9 @@ tracks-timing-later-side = Later
 tracks-timing-off = Pick subtitles to change their timing.
 # A tooltip on the Timing button: the media server draws these subtitles into the video it transcodes.
 tracks-timing-in-picture = The server draws these subtitles into the picture, so their timing can't change.
+# On a button over the subtitle list: opens the subtitles' size, height, depth and colour in the picker.
+tracks-style = Style
+tracks-style-tip = Size, height, depth and colour of this video's subtitles
 # Short: a column's title: whether the file plays as it is or the server transcodes it.
 tracks-quality = Quality
 # The file; the server transcodes it when the file can't play.
@@ -598,8 +626,8 @@ player-decoder-hardware = Hardware ({ $decoder })
 player-decoder-software = Software ({ $decoder }): { $why }
 # Short: a tab.
 adjust-position = Position
-# Short: a tab.
-adjust-stereo = Stereo
+# Short: a tab of the adjust panel, and a heading in Settings › Picture. Depth and eye alignment for 3D 180°, 360° and fisheye videos, the only ones it shows for.
+adjust-vr = VR
 # Short: a tab.
 adjust-picture = Picture
 # Short: a tab.
@@ -1457,6 +1485,8 @@ decoder-stream-interlaced = interlaced { $stream }
 decoder-notice-none = No hardware decoding for { $stream }, so it stutters. 8-bit 4:2:0 H.265 plays smoothly
 decoder-notice-off = { $stream } in software stutters: turn on hardware decoding in Settings
 decoder-notice-busy = Hardware decoder busy: { $stream } in software stutters
+# The hardware decoder failed to start though nothing else was using it. Selecting the pill opens the video again.
+decoder-notice-failed = The hardware decoder failed to start, though nothing else was using it, so { $stream } stutters in software. Select to try the hardware decoder again
 # $holders is a list of programs, like Steam, Steam's browser.
 decoder-notice-held = Hardware decoder held by { $holders }, so { $stream } stutters in software. If it stays that way, restart the headset and open the video again
 decoder-notice-recording = Steam's recording or streaming leaves the hardware decoder too little room, so { $stream } stutters in software. Choose Recording Off in Steam Settings › Game Recording, then open the video again
@@ -1468,6 +1498,9 @@ decoder-pill-off = Hardware decoding off
 decoder-pill-busy = Decoder busy
 decoder-pill-too-big = Too big for hardware
 decoder-pill-refused = Decoder refused it
+decoder-pill-failed = Decoder didn't start
+# A toast once the video, opened again from that pill, plays in hardware.
+toast-decoder-started = Playing in hardware again
 notice-pill-transcoding = Transcoding
 notice-pill-not-saved = Not saved
 notice-pill-damaged = Damaged video
@@ -1595,6 +1628,8 @@ remote-position = { $position } of { $duration }
 
 # Short: the space bar's label.
 keyboard-space = space
+# A button under a text field, while a Bluetooth or USB keyboard is connected: brings up the on-screen keyboard.
+keyboard-show = Show keyboard
 
 ## Plex source setup
 
@@ -1788,8 +1823,9 @@ settings-km-natural-scroll = Natural scrolling
 settings-km-natural-scroll-desc = Scroll menus the way the wheel turns, like a touchpad.
 settings-km-left-click = Left click
 settings-km-left-drag = Left drag on empty space
+settings-km-left-drag-desc = Move a flat screen round you and up or down, or turn a 180° or 360° picture
 settings-km-alt-drag = Hold Alt + left drag
-settings-km-alt-drag-desc = Drag a panel to move it
+settings-km-alt-drag-desc = Move a panel, or swing a flat screen round you
 # Heading over the view and panel shortcuts.
 settings-km-view-panels = View and panels
 # Short: a button to add a key or mouse button for an action.

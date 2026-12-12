@@ -35,6 +35,9 @@ pub struct Hand {
     pub menu: bool,
     /// The bumper above the grip.
     pub shoulder: bool,
+    /// Followed by hand tracking rather than a held controller, where the
+    /// runtime says which (`XR_EXT_hand_tracking_data_source`).
+    pub tracked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -44,6 +47,9 @@ pub struct InputState {
     /// Where the eyes look: origin and orientation (-Z forward) in the play
     /// space, while eye tracking is on.
     pub gaze: Option<(Vec3, Quat)>,
+    /// Whether the runtime tracked [`InputState::gaze`]'s direction this
+    /// frame, rather than estimating it.
+    pub gaze_tracked: bool,
 }
 
 /// An interaction profile the runtime accepted bindings for.
@@ -72,6 +78,7 @@ pub(crate) struct Actions {
     haptic: xr::Action<xr::Haptic>,
     pub hands: [xr::Path; 2],
     aim_spaces: Option<[xr::Space; 2]>,
+    sources: Option<crate::hand_source::HandSources>,
     gaze: Option<xr::Action<xr::Posef>>,
     gaze_space: Option<xr::Space>,
     /// Whether eye tracking was on, for logging when that changes.
@@ -230,6 +237,7 @@ impl Actions {
             haptic,
             hands,
             aim_spaces: None,
+            sources: None,
             gaze: None,
             gaze_space: None,
             gaze_on: std::cell::Cell::new(None),
@@ -327,6 +335,11 @@ impl Actions {
                 .ctx("aim space")
         };
         self.aim_spaces = Some([mk(self.hands[0])?, mk(self.hands[1])?]);
+        self.sources = crate::hand_source::HandSources::new(session);
+        log::info!(
+            "tracked hands told from controllers: {}",
+            if self.sources.is_some() { "yes" } else { "no" }
+        );
         if let Some(gaze) = &self.gaze {
             self.gaze_space = gaze
                 .create_space(session, xr::Path::NULL, xr::Posef::IDENTITY)
@@ -349,8 +362,13 @@ impl Actions {
         {
             return out;
         }
+        let tracked = self
+            .sources
+            .as_ref()
+            .map_or([false; 2], |s| s.tracked(base, time));
         for (i, h) in self.hands.iter().enumerate() {
             let hand = &mut out.hands[i];
+            hand.tracked = tracked[i];
             let mut trigger_note = String::new();
             match self.trigger.state(session, *h) {
                 Ok(s) => {
@@ -412,17 +430,21 @@ impl Actions {
                 }
             }
         }
-        out.gaze = self.read_gaze(session, base, time);
+        if let Some((gaze, tracked)) = self.read_gaze(session, base, time) {
+            out.gaze = Some(gaze);
+            out.gaze_tracked = tracked;
+        }
         out
     }
 
-    /// The gaze pose at `time`, while eye tracking is on.
+    /// The gaze pose at `time`, while eye tracking is on, and whether its
+    /// direction was tracked.
     fn read_gaze<G>(
         &self,
         session: &xr::Session<G>,
         base: &xr::Space,
         time: xr::Time,
-    ) -> Option<(Vec3, Quat)> {
+    ) -> Option<((Vec3, Quat), bool)> {
         let (gaze, space) = (self.gaze.as_ref()?, self.gaze_space.as_ref()?);
         let on = gaze.is_active(session, xr::Path::NULL).unwrap_or(false);
         if self.gaze_on.replace(Some(on)) != Some(on) {
@@ -431,9 +453,13 @@ impl Actions {
         let loc = space.locate(base, time).ok().filter(|_| on)?;
         // Runtimes may only estimate where the gaze starts; its direction
         // is what counts.
-        loc.location_flags
+        let flags = loc.location_flags;
+        flags
             .contains(xr::SpaceLocationFlags::ORIENTATION_VALID)
-            .then(|| crate::pose(loc.pose))
+            .then(|| {
+                let tracked = flags.contains(xr::SpaceLocationFlags::ORIENTATION_TRACKED);
+                (crate::pose(loc.pose), tracked)
+            })
     }
 
     /// Short vibration for UI feedback.

@@ -34,6 +34,8 @@ const SLOTS: usize = 2;
 /// The eye passes' binding for styled subtitles (`scene.wgsl`), past the
 /// planes of every pipeline.
 pub(crate) const SUBTITLES_BINDING: u32 = 14;
+/// The aurora's panorama ([`crate::sky`]), past the subtitles.
+pub(crate) const SKY_BINDING: u32 = 15;
 
 /// How far an eye may move, in metres, before its picture is drawn again:
 /// the runtime turns a picture it shows again to follow the head, but
@@ -94,10 +96,12 @@ pub enum Redraw {
     Looked,
     /// The same pictures were shown for as long as they may be.
     Waited,
+    /// The aurora drifted on.
+    Aurora,
 }
 
 impl Redraw {
-    const ALL: [Redraw; 10] = [
+    const ALL: [Redraw; 11] = [
         Redraw::First,
         Redraw::NewFrame,
         Redraw::Changed,
@@ -108,6 +112,7 @@ impl Redraw {
         Redraw::Turned,
         Redraw::Looked,
         Redraw::Waited,
+        Redraw::Aurora,
     ];
 
     fn label(self) -> &'static str {
@@ -122,6 +127,7 @@ impl Redraw {
             Redraw::Turned => "head turned",
             Redraw::Looked => "gaze moved",
             Redraw::Waited => "waited",
+            Redraw::Aurora => "aurora",
         }
     }
 }
@@ -226,10 +232,12 @@ impl Shows {
 
 /// `p` without what follows the head (each eye's view, in a cinema the
 /// screen's depth in each eye, and where a 180°/360° picture is placed,
-/// which only a flat screen is drawn from) and the HDR scene's peak.
+/// which only a flat screen is drawn from), the gaze (see [`moved`]) and
+/// the HDR scene's peak.
 fn shown_params(p: &SceneParams) -> SceneParams {
     let mut p = *p;
     p.inv_view_proj = [Mat4::ZERO; 2];
+    p.fovea = Vec4::ZERO;
     (p.fill.z, p.fill.w) = (0.0, 0.0);
     p.hdr.x = 0.0;
     if p.mode[0] != 0 {
@@ -509,6 +517,10 @@ pub struct Renderer {
     shown_frame: Option<u64>,
     glow: crate::glow::Glow,
     crop: crate::crop::Crop,
+    /// The aurora round a flat screen; none where it couldn't be made.
+    sky: Option<crate::sky::Sky>,
+    /// The flat screen last drawn (see [`Renderer::screen_shape`]).
+    screen_shape: Option<Vec3>,
     /// Times each frame's parts on the GPU, where it has timestamps.
     timer: Option<FrameTimer>,
     /// The parts of the last frame the GPU finished.
@@ -592,6 +604,7 @@ impl Renderer {
                     (3, vk::DescriptorType::SAMPLED_IMAGE),
                     (4, vk::DescriptorType::SAMPLED_IMAGE),
                     (SUBTITLES_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
+                    (SKY_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
                 ],
             )?;
             let scene_pl = pipeline::layout(&gpu, &[scene_layout], 4)?;
@@ -754,6 +767,8 @@ impl Renderer {
                 shown_frame: None,
                 glow: Default::default(),
                 crop: Default::default(),
+                sky: None,
+                screen_shape: None,
                 timer: FrameTimer::new(&gpu, SLOTS),
                 gpu_times: None,
                 imports: Default::default(),
@@ -798,6 +813,16 @@ impl Renderer {
                     );
                 }
             })?;
+            r.sky = match crate::sky::Sky::new(&r.gpu) {
+                Ok(sky) => {
+                    r.one_shot(|gpu, cmd| sky.prepare(gpu, cmd))?;
+                    Some(sky)
+                }
+                Err(e) => {
+                    log::warn!("no aurora: {e}");
+                    None
+                }
+            };
             r.tp10_eyes = tp10_eyes(
                 &r.gpu,
                 color_format,
@@ -1546,6 +1571,13 @@ impl Renderer {
         self.q10c.is_some()
     }
 
+    /// The flat screen last drawn, once a frame of it has been: its width
+    /// and height in metres, and how far round it curves (radians across
+    /// its width). Its shape follows the picture's, bars cropped off.
+    pub fn screen_shape(&self) -> Option<Vec3> {
+        self.screen_shape
+    }
+
     /// The HDR scene peak in nits that tone mapping uses now.
     pub fn hdr_peak(&self) -> f32 {
         self.hdr_peak.peak_nits()
@@ -1929,12 +1961,20 @@ impl Renderer {
         let subtitles = [vk::DescriptorImageInfo::default()
             .image_view(self.subtitles.as_ref().map_or(dummy, |(i, _)| i.views[0]))
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let sky = [vk::DescriptorImageInfo::default()
+            .image_view(self.sky.as_ref().map_or(dummy, crate::sky::Sky::view))
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let mut writes = vec![
             vk::WriteDescriptorSet::default()
                 .dst_set(slot.scene_set)
                 .dst_binding(SUBTITLES_BINDING)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(&subtitles),
+            vk::WriteDescriptorSet::default()
+                .dst_set(slot.scene_set)
+                .dst_binding(SKY_BINDING)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&sky),
             vk::WriteDescriptorSet::default()
                 .dst_set(slot.scene_set)
                 .dst_binding(0)
@@ -2144,8 +2184,23 @@ impl Renderer {
             && frame_desc.is_some();
         let crop = if flat { self.crop.shown(now) } else { [0.0; 2] };
         let mut p = params::build(&video, frame_desc.as_ref(), inv, crop);
+        self.screen_shape = flat.then(|| p.screen.xyz());
         if flat && let Some((_, rect)) = &self.subtitles {
             p.overlay = Vec4::from(*rect);
+        }
+        // Where the eye passes shade blocks of pixels as one, for the
+        // aurora's fine detail; straight ahead without a gaze, as the
+        // shading rate maps take it.
+        if self.rates.is_some()
+            && let Some((inner, outer)) = crate::foveation::zones(self.foveation)
+        {
+            let ahead = -eyes
+                .iter()
+                .map(|e| e.view.inverse().z_axis.truncate())
+                .sum::<Vec3>();
+            let gaze = self.gaze.unwrap_or(ahead).normalize_or(Vec3::NEG_Z);
+            p.fovea = gaze.extend(1.0);
+            p.fovea_zones = Vec4::new(inner.to_radians(), outer.to_radians(), 0.0, 0.0);
         }
         if video.cinema.is_some() {
             let depth = eyes.map(|e| {
@@ -2260,7 +2315,17 @@ impl Renderer {
             (Some((buffer, desc)), Some(t)) => self.imports.tp10_picture(buffer).map(|pic| {
                 params::sample_tp10(&mut p, desc.height, pic.luma_bands, pic.chroma_bands);
                 let subtitles = self.subtitles.as_ref().map(|(i, _)| i.views[0]);
-                t.write(slot_idx, &p, pic, subtitles.unwrap_or(self.dummy.views[0]));
+                let sky = self
+                    .sky
+                    .as_ref()
+                    .map_or(self.dummy.views[0], crate::sky::Sky::view);
+                t.write(
+                    slot_idx,
+                    &p,
+                    pic,
+                    subtitles.unwrap_or(self.dummy.views[0]),
+                    sky,
+                );
             }),
             _ => None,
         }
@@ -2333,6 +2398,7 @@ impl Renderer {
                 .collect(),
         };
         let still = Still::of(eyes, self.gaze, now);
+        let aurora = p.env.x > 0.5 && self.sky.as_ref().is_some_and(|sky| sky.due(now));
         let redraw = if want_focus {
             Some(Redraw::Focus)
         } else {
@@ -2340,7 +2406,8 @@ impl Renderer {
                 None => Some(Redraw::First),
                 Some((then, at)) => then
                     .differs(&shows)
-                    .or_else(|| moved(at, &still, self.foveation != Foveation::Off)),
+                    .or_else(|| moved(at, &still, self.foveation != Foveation::Off))
+                    .or_else(|| aurora.then_some(Redraw::Aurora)),
             }
         };
         self.planned = Some(Planned {
@@ -2419,6 +2486,12 @@ impl Renderer {
         let (gpu, cmd) = (&self.gpu, slot.cmd);
         let d = &gpu.device;
         let bg = video.background;
+        // The aurora, drawn before the eye passes sample it.
+        if p.env.x > 0.5
+            && let Some(sky) = self.sky.as_mut()
+        {
+            sky.record(gpu, cmd);
+        }
         let room = video.cinema.and_then(|cinema| {
             self.cinemas[cinema.room.slot()]
                 .as_ref()
@@ -3131,6 +3204,9 @@ impl Drop for Renderer {
                 f.destroy(&gpu);
             }
             self.glow.destroy(&gpu);
+            if let Some(mut s) = self.sky.take() {
+                s.destroy(&gpu);
+            }
             if let Some(mut t) = self.timer.take() {
                 t.destroy(&gpu);
             }

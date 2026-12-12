@@ -1,0 +1,9 @@
+{
+  "kind": "fix",
+  "en": "The performance overlay no longer flashes up across the library now and then as you move.",
+  "de": "Die Leistungsanzeige blitzt nicht mehr ab und zu über der Bibliothek auf, wenn Sie sich bewegen.",
+  "es": "El indicador de rendimiento ya no aparece de golpe sobre la biblioteca de vez en cuando al moverte.",
+  "fr": "L’affichage des performances n’apparaît plus par moments en flash sur la bibliothèque quand vous bougez.",
+  "ja": "動いたときに、パフォーマンス表示がときどきライブラリの上に一瞬映ることがなくなりました。",
+  "zh-CN": "移动时，性能叠加层不会再时不时在媒体库上闪现。"
+}

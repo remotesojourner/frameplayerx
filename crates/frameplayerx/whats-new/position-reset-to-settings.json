@@ -1,0 +1,9 @@
+{
+  "kind": "fix",
+  "en": "A slider's reset on the Position tab puts it back to where Settings › Video position starts videos, not to a fixed value.",
+  "de": "Das Zurücksetzen eines Schiebereglers auf dem Tab Position stellt ihn auf den Wert zurück, mit dem Einstellungen › Videoposition Videos beginnen lässt, statt auf einen festen Wert.",
+  "es": "Restablecer un control deslizante en la pestaña Posición lo devuelve al valor con el que empiezan los vídeos en Ajustes › Posición del vídeo, no a un valor fijo.",
+  "fr": "Réinitialiser un curseur de l’onglet Position le ramène à la valeur de départ des vidéos dans Paramètres › Position vidéo, et non à une valeur fixe.",
+  "ja": "「位置」タブのスライダーをリセットすると、固定値ではなく「設定」›「映像の位置」で決めた開始時の値に戻るようになりました。",
+  "zh-CN": "重置“位置”标签页上的滑块，会回到“设置” › “视频位置”中视频开始时的值，而不是固定值。"
+}

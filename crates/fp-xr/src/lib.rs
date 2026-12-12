@@ -9,6 +9,7 @@
 //!   controller and common fallbacks.
 
 pub mod context;
+mod hand_source;
 pub mod input;
 pub mod session;
 

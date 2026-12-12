@@ -130,6 +130,27 @@ pub fn keyboard(ctx: &egui::Context, shift: &mut bool, symbols: &mut bool) -> (V
     (out, close)
 }
 
+/// In the keyboard's place while a keyboard with letter keys is connected
+/// (one can stay paired out of reach): Show keyboard, which brings it up.
+/// Whether it was pressed, and where it is, the one part of the panel rays
+/// stop on.
+pub fn show_keyboard(ctx: &egui::Context) -> (bool, Option<egui::Rect>) {
+    let room = widgets::SHADOW_ROOM;
+    let area = egui::Area::new(egui::Id::new("show-keyboard"))
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, f32::from(room.top)))
+        .show(ctx, |ui| {
+            widgets::button_sized(
+                ui,
+                Some(icons::KEYBOARD),
+                tr!("keyboard-show"),
+                widgets::Kind::Secondary,
+                56.0,
+            )
+            .clicked()
+        });
+    (area.inner, Some(area.response.rect))
+}
+
 fn key_event(key: Key) -> Event {
     Event::Key {
         key,

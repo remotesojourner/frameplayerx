@@ -207,7 +207,8 @@ drive, as folders.
 - **Add it:** nothing to add: **On this device** is the first source on
   Home.
 - **Browsing:** folders and files: search the folder you are in, order by
-  name, date or size, and **Queue all** (see
+  name, date or size, see on each video's picture how far it was watched
+  (a check once it was), and **Queue all** (see
   [Up next and playlists](#up-next-and-playlists)).
 - **Watch state:** on the headset.
 
@@ -381,7 +382,12 @@ search shows it: a row each of movies, shows, collections and other
 videos, best matches first (episodes are found through their show), a
 *People* row of the cast and crew whose names match (tap one to see what
 they are in), and a *Tagged* row of what carries a tag with your words in
-it.
+it. On Jellyfin only, a *Folders* library opens in the folder browser
+other network sources get: the libraries' folders as they are on the
+server's disks, a folder at a time, searched, sorted and played as any
+folder is (libraries of music or photos are left out). Jellyfin shows it
+once *Display a folder view to show plain media folders* is turned on in
+its dashboard, under *Libraries › Display*. Emby has no *Folders* library.
 
 Poster grids are searched, sorted (title, date added, release date,
 rating, length, last watched, shuffle) and filtered by the server:
@@ -906,10 +912,10 @@ scene rather than Dolby's.
 
 **Adjust** (the sliders button on the control bar, or X on the left
 controller) opens the adjust panel for the video playing. Its tabs are
-Format, Position, Stereo, Picture, Passthrough, Chapters and, with haptics
-on, Haptics; between them they hold the format, position, size, IPD/depth,
-stereo alignment, picture controls, subtitle depth, size and height, and
-keyframes (adjustments that change smoothly along the video). **Save for this
+Format, Position, VR (for a 3D 180°, 360° or fisheye video), Picture,
+Passthrough, Chapters and, with haptics on, Haptics; between them they
+hold the format, position, size, IPD/depth, stereo alignment, picture
+controls and keyframes (adjustments that change smoothly along the video). **Save for this
 video** keeps the changes with that video; **Reset** puts the picture's
 own adjustments back.
 
@@ -921,12 +927,16 @@ one step, and holding repeats.
 Where videos start is set in Settings: **Video position** for the screen,
 zoom, height and background, **Picture** for the picture and a 3D video's
 depth and eye alignment, and Sound and subtitles for how far away, how
-big and how high subtitles show.
+big and how high subtitles show, and their colour.
 
-A flat screen's **Distance**, **Width** and **Curvature** are on the
-Position tab. Its size is its width, so zooming a flat screen with the
-controller makes it wider or narrower, and **Zoom** shows only for 180°,
-360° and fisheye videos.
+A flat screen's **Height**, **Distance**, **Width** and **Curvature** are
+on the Position tab. Its Height raises or lowers the screen itself (the
+subtitles go with it; the control bar and panels stay where they are), as
+the right grip and thumbstick up / down do while the controls are hidden;
+**Forward**, which moves you in a
+180°, 360° or fisheye video, isn't shown, its Distance doing that. Its size
+is its width, so zooming a flat screen with the controller makes it wider
+or narrower, and **Zoom** shows only for 180°, 360° and fisheye videos.
 
 **Crop black bars**, under Flat videos in Settings › Video position, gives
 a flat video with black bars above and below, or beside it, a screen of
@@ -940,13 +950,22 @@ bars have been back for two seconds. Subtitles placed in a bar keep the
 room they need for the rest of the video. In a cinema, the cropped picture
 fills as much of the screen as its shape allows.
 
-Around a flat screen, and behind the menus, is a near-black grey, or a
-[cinema](#cinema). Settings › Video position › **Background** picks the
-colour videos start with: black, grey, navy, or any colour with the
-red/green/blue sliders.
-The same at the bottom of the Position tab changes it for the video that
-is playing, and **Save for this video** keeps it with the rest of its
-adjustments. Your room replaces it while it shows.
+Around a flat screen, and behind the menus, is an aurora: you stand on a
+tiled platform at your real floor's height, which shows your eyes how far
+away the screen is, floating in a starry night sky, with northern lights all
+round the horizon going on down past the platform's edge, all of it dimming
+as a video plays and brightening when you pause, as a cinema's house lights
+do (see **Dimming** under [Cinema](#cinema)). The screen stays
+just above the floor: one that would reach into it is lifted, and grows
+upwards from its bottom edge. Recentering centres the platform where you
+are.
+Settings › Video position › **Background** picks what videos start with:
+**Aurora**; **Colour**, black, grey, navy, or any colour with the
+red/green/blue sliders; or a [cinema](#cinema). The same at the bottom of
+the Position tab changes it for the video that is playing, and **Save for
+this video** keeps it with the rest of its adjustments. Your room replaces
+it while it shows. With the aurora, the colour is still round 180° and
+360° videos.
 
 **Screen glow**, under the colour in Settings › Video position, lights the
 background round a flat screen the way an LED strip behind a television
@@ -957,12 +976,12 @@ Black bars above and below a film, or beside it, are left out.
 the picture's edge, and **Spread** how far out it reaches. The same under
 the colour on the Position tab changes it for the video that is playing,
 and the button beside its switch puts the video back on Settings. It shows
-on a colour background only, not in a cinema, over your room or with a
-chroma key.
+on a colour background or the aurora, not in a cinema, over your room or
+with a chroma key.
 
 ### Comfort focus
 
-**Comfort focus**, on the Stereo tab for stereo 180° and fisheye videos,
+**Comfort focus**, on the VR tab for stereo 180° and fisheye videos,
 is about the thing you're looking at. Without it, rolling your head
 sideways or watching lying down makes close things double, because the two
 pictures stay side by side while your eyes are now one above the other.
@@ -981,7 +1000,7 @@ second for something nearer and half a second for something farther.
 Something that passes in front of what you look at leaves the picture as
 it is, unless it stays for about a second or your eyes go to it.
 It assumes the camera's lenses were 63 mm apart, the average eye spacing.
-Settings › Picture › **3D videos** turns it on for every video; turning it
+Settings › Picture › **VR** turns it on for every video; turning it
 on or off for one video keeps that video's choice, and the button beside
 it goes back to the setting.
 
@@ -1002,18 +1021,18 @@ how much the screen curves round you, from flat at 0 to its edges 0.8 m
 nearer at 1. They start at row 2 and flat, and a video follows Settings'
 until you change them on its Position tab. In a cinema, zooming with the
 controller moves you a row forward or back, and the Position tab leaves
-out the floating screen's Distance, Width and Curvature, which stay as
-they are for when the cinema doesn't show. Recentering, **Put back** and
-dragging the picture turn the whole cinema with it, and recentering lying
-back tips it back with you. **Screen follows you** stays off in a cinema.
+out the floating screen's Height, Distance, Width and Curvature, which stay
+as they are for when the cinema doesn't show. Recentering, **Put back** and
+dragging the picture with grip and trigger turn the whole cinema with it,
+and recentering lying back tips it back with you. **Screen follows you** stays off in a cinema.
 
-Under **Cinema** in Settings › Video position, whatever background is
+Under **Dimming** in Settings › Video position, whatever background is
 picked there, **Lights while playing** and **Dimming time** set how much of
-the cinema's light stays on while a video plays, down to 0%, where even
-the exit signs go out and only the screen shows, and how long the lights
-take to go down, from 0.5 to 10 seconds. They apply to every video that
-plays in a cinema and to nothing else, and the lights still come up
-quickly when you pause.
+the aurora's or the cinema's light stays on while a video plays, down to
+0%, where even the stars and the exit signs go out and only the screen
+shows, and how long the lights take to go down, from 0.5 to 10 seconds.
+They apply to every video that plays with the aurora or in a cinema and to
+nothing else, and the lights still come up quickly when you pause.
 
 The cinema doesn't show while your room does, or for a chroma-keyed video.
 
@@ -1081,6 +1100,17 @@ track keeps its own timing with the video, as the picked tracks are kept,
 and **Timing** names how far the playing one is moved. It is greyed while
 no subtitles show, and while a Plex server draws its subtitles into the
 picture.
+
+To change how the subtitles look while you watch, press **Style** over
+their list. In place of the lists it shows **Subtitle size**, **Subtitle
+height** and **Subtitle depth**, and the **Colour** of text subtitles:
+white, yellow, green or cyan with one press, or any colour with the red,
+green and blue sliders (to soften the yellow, say). Styled and picture
+subtitles keep their own colours. These change the video playing, and
+**Save for this video** on the adjust panel keeps them with it, as it does
+its other adjustments; each one's reset puts back the value from Settings ›
+Sound and subtitles, which sets what every video starts with. Press
+**Style** again for the lists.
 
 Subtitles show in any script, with the fonts on the headset: Arabic and
 Hebrew read right to left, and Chinese, Japanese or Korean need a font
@@ -1179,6 +1209,13 @@ and open the video again.
 "Decoder refused it" means the decoder tried and refused the file;
 frameplayerx.log says why. A video whose pictures the hardware decoder
 reads as broken, picture after picture, plays in software instead.
+
+"Decoder didn't start" means the hardware decoder failed to start the video
+though nothing else was using it, as can happen for a while after its
+firmware crashes (videos playing in Steam's store have crashed it).
+FramePlayerX tries it once more two seconds later before playing in
+software; select the warning pill to open the video again from where it is
+and try again.
 
 10-bit video takes more memory in hardware than 8-bit. Before SteamOS
 0.5.10, the decoder kept the pictures it predicted from in the buffers it
@@ -1312,8 +1349,10 @@ Changes apply at once, also while a video plays.
   resolution.
 - **Foveated rendering**: the picture keeps full detail within 30° of where
   you look (Low) or 18° (High) and less beyond, where your eyes don't see
-  detail anyway. It follows your eyes; without eye tracking it stays in the
-  middle of each lens. Menus and the pointer always keep full detail.
+  detail anyway. It follows your eyes; without eye tracking, or while eye
+  tracking keeps putting your gaze far to the side of where your head
+  faces, as it can when it goes wrong, it stays in the middle of each lens.
+  Menus and the pointer always keep full detail.
 
 A picture that hasn't changed isn't drawn again: between a film's own
 frames, or while a video is paused, and while your head and eyes are
@@ -1342,12 +1381,15 @@ picture. Play/pause and seeking are under either thumb.
 | Y / D-pad up | Next video | Show or hide the controls |
 | Menu / View | Browse | Recenter |
 | Bumper | Forward 1 minute | Back 1 minute |
-| Grip + thumbstick | Up / down raises or lowers you | Left / right turns the picture, down zooms in, up zooms out |
+| Grip + thumbstick | Up / down raises or lowers you, or a flat screen | Left / right turns the picture, down zooms in, up zooms out |
 | Grip + X / Y | Previous / next [chapter or bookmark](#chapters-and-bookmarks) (back within 3 s of one's start goes to the one before) | Grip + D-pad left: the next [preset](#presets); D-pad up as without the grip |
 | Grip + A | Bookmark where you are | As without the grip |
 | Grip + thumbstick press | Subtitles off, or back on: the ones you had, else those in your language | As without the grip |
-| Hold grip + trigger, move | Drag the picture (a flat screen or the dome follows your hand) | The same |
 | Trigger | Click; on empty space, show or hide the controls | The same |
+| Grip on a panel, or on a flat screen with the controls showing, move | Move it round you and straight up or down | The same |
+| Grip on a flat screen's corner with the controls showing, move | Make the screen bigger or smaller | The same |
+| Hold grip + trigger, move | Swing the picture round you (a flat screen tilts to face you; a 180° or 360° picture turns); a panel you hold tilts the same way | The same |
+| Thumbstick, while holding the picture or a panel | Forward pushes it away, back brings it closer | The same |
 
 On the control bar, point at the speaker for the volume slider above it;
 press the speaker to mute. Pointing along the seek bar shows the time there
@@ -1360,10 +1402,13 @@ stutter, and on a slow connection a picture can take a moment; a video the
 server transcodes has none. **Settings › Playback › Seek bar previews** turns
 the pictures off. Press the video's length after the seek bar to show how
 much is left instead, and again for the length; FramePlayerX keeps your
-choice. Above the bar's left end are the time of day and, unless the video
-loops, when it ends at the speed playing; the library's top bar shows the
-time too, in the headset's time zone and on a 12-hour clock, or a
-24-hour one with **24-hour clock** on in Settings › General. What a
+choice. Above the bar's left end are the time of day, when the video ends
+at the speed playing (unless it loops) and how full the headset's battery
+is: amber once it is nearly empty, with a bolt while it charges. The
+library's top bar shows the time and the battery too; point at the battery
+there for its percentage. The time is in the headset's time zone and on a
+12-hour clock, or a 24-hour one with **24-hour clock** on in Settings ›
+General. What a
 controller shortcut changes, such as the
 volume or a minute's skip, shows for a moment in a small message above where
 the control bar sits.
@@ -1376,26 +1421,44 @@ you are looking; looking well up or down (lying back, say) counts, a glance
 a little up or down doesn't, so sitting up a flat screen comes back level.
 The browse panel (upright, a little below where you look) and a flat screen
 come back in front of you, wherever you had moved them (a 180° or 360°
-picture keeps its turn). A flat screen opens upright at eye height, the way
-the browse panel faces: where you move it lasts while you watch, and isn't
-kept with the video. Only the control bar is tilted back towards you.
+picture keeps its turn). A flat screen opens upright, the way the browse
+panel faces, at the height and distance set in Settings › Video position:
+which way you turn it lasts while you watch and isn't kept with the video.
+Only the control bar is tilted back towards you.
 
-Each piece moves on its own and takes what hangs off it along. Drag the
-picture (grip + trigger) or use Yaw and Pitch to move a flat screen: the
-control bar and the adjust panel go with it. Hold grip on the control bar
-to move it about the screen: the adjust panel goes with it. Hold grip on
-the adjust panel to move it about the bar. During a 180° or 360° video,
-Yaw, Pitch and dragging turn only the picture; the control bar and adjust
-panel stay where they are. The browse panel (or the keyboard under it)
-moves the same way, with grip, and stays where you leave it. To put them
-all back where they start, press **Put back** at the top of the adjust
-panel's Position tab: a flat screen, the control bar, the adjust panel and
-the browse panel return (a 180° or 360° picture keeps its turn; the
-panel's **Reset** puts the picture's own adjustments back).
+Each piece moves on its own and takes what hangs off it along, and
+everything moves the same way: squeeze a grip on it and move your hand to
+move it round you and straight up or down, upright, with the spot you took
+under the pointer; pull the trigger as well to swing it round you instead,
+tilting to face you, and let the trigger go to move it straight again.
+What you move follows your hand smoothly, without its shake. Only a
+controller's grip moves things: a hand followed by hand tracking curls its
+fingers to point, so its grip is left alone. A flat screen
+takes a grip anywhere off the panels while the controls show (the trigger
+on it is a click, which shows or hides the controls); with them hidden,
+grip and trigger swing it, as Yaw and Pitch do. Point near one of its
+corners and a bracket shows there: grip it and the screen grows or shrinks
+with your hand, keeping its shape and its middle, as Width does. While you
+hold it, push the thumbstick forward to send the screen away or pull it
+back to bring it closer. The control bar and the adjust panel go with it. Hold grip on the
+control bar to move it about the screen: the adjust panel goes with it.
+Hold grip on the adjust panel to move it about the bar. During a 180° or
+360° video, Yaw, Pitch and dragging turn only the picture; the control bar
+and adjust panel stay where they are. The browse panel (or the keyboard
+under it) moves the same way, with grip, and stays where you leave it.
+While you hold a panel, the thumbstick pushes it away or brings it closer
+too, keeping its size, so it looks smaller further away: the browse panel
+goes from 1 m to 3 m. To put
+them all back where they start, press **Put back** at the top of the
+adjust panel's Position tab, or of Settings › Video position, which needs
+no video open: a flat screen (at its starting height and
+distance too), the control bar, the adjust panel and the browse panel
+return, each at its usual distance (a 180° or 360° picture keeps its turn;
+the adjust panel's **Reset** puts the picture's own adjustments back).
 
-Drags, turns, tilts and zoom count as adjustments: keep them for that video
-with **Save for this video** on the adjust panel, or press the left
-thumbstick to undo them.
+Drags, turns, tilts, zoom and a flat screen's height and distance count as
+adjustments: keep them for that video with **Save for this video** on the
+adjust panel, or press the left thumbstick to undo them.
 
 ### Watching lying down
 
@@ -1443,8 +1506,9 @@ controller's grip held, and changes it there; one left at **Same as press**
 does what it does without the grip. **Reset to defaults** puts this layout
 back. For example, to zoom with the right thumbstick, set the right
 controller's thumbstick **↑↓ Up / down** (or **Grip + ↑↓**) to Zoom. The
-trigger, grip + trigger drags, both grips, menu paging and slider steps
-are fixed.
+trigger, a grip on a panel or flat screen, grip + trigger, the thumbstick
+while you hold something, both grips, menu paging and slider steps are
+fixed.
 
 ### Bluetooth and USB devices
 
@@ -1487,9 +1551,9 @@ To begin with:
 | `Q` | Next preset |
 | `W` / `S` and `A` / `D` | Tilt and turn the picture |
 | `=` / `-` | Zoom in / out |
-| `Shift + ↑` / `Shift + ↓` | Raise or lower yourself |
-| Mouse left click | Click; on empty space, show or hide the controls; drag on empty space to move the picture |
-| `Alt + left drag` | Drag a panel to move it |
+| `Shift + ↑` / `Shift + ↓` | Raise or lower yourself, or a flat screen |
+| Mouse left click | Click; on empty space, show or hide the controls; drag on empty space to move a flat screen round you and up or down, or turn a 180° or 360° picture |
+| `Alt + left drag` | Drag a panel to move it; on empty space, swing a flat screen round you |
 
 Moving or clicking a VR controller switches back to that controller's ray at
 once; nudging the mouse brings the mouse dot back.
@@ -1499,7 +1563,8 @@ once; nudging the mouse brings the mouse dot back.
 Text fields bring up a keyboard below the panel you type in; **#+=**
 switches it to symbols (`! # $ % ( ) [ ] { }` and the rest) and **abc**
 back. While a Bluetooth or USB keyboard is connected, the floating keyboard
-stays hidden and typing goes straight into the field, without setting off
+stays hidden behind a **Show keyboard** button, which brings it up for that
+field, and typing goes straight into the field, without setting off
 single-key playback shortcuts. It types in the layout chosen in Desktop
 Mode, dead keys included (´ then e types é), and `Esc` leaves the field.
 You can also type on your phone through the [web remote](#remote-control).

@@ -34,6 +34,9 @@ pub struct Panel {
     /// How far a hands-free hold on it has got, 0 to 1: a ring round the
     /// dot.
     pub hold: Option<f32>,
+    /// The hands' dot is a layer of its own, not drawn in this panel's
+    /// picture.
+    dot_apart: bool,
     /// 0 hidden → 1 shown, following `visible` over a short fade.
     fade: f32,
     events: Vec<Event>,
@@ -67,6 +70,7 @@ impl Panel {
             solid: None,
             opacity: 1.0,
             hold: None,
+            dot_apart: false,
             fade: 0.0,
             events: Vec::new(),
             hovered: false,
@@ -120,6 +124,16 @@ impl Panel {
         self.repaint_requested = true;
     }
 
+    /// The panel is `k` times its usual distance away, having been pushed
+    /// back or pulled in: what a pointer may wander by during a press, in
+    /// points, grows with it (see [`distance_factor`]).
+    pub fn set_distance_factor(&mut self, k: f32) {
+        if distance_factor(&self.ctx) != k {
+            self.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new(DISTANCE_FACTOR), k));
+        }
+    }
+
     /// Ray hit: distance along the ray and position in egui points.
     pub fn hit(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Pos2)> {
         let (t, p) = ray_to_plane(self.pose, origin, dir)?;
@@ -152,6 +166,15 @@ impl Panel {
 
     pub fn request_repaint(&mut self) {
         self.repaint_requested = true;
+    }
+
+    /// Leaves the hands' dot out of this panel's picture, while it is a layer
+    /// of its own.
+    pub fn set_dot_apart(&mut self, apart: bool) {
+        if self.dot_apart != apart {
+            self.dot_apart = apart;
+            self.repaint_requested = true;
+        }
     }
 
     /// Whether egui should run this frame.
@@ -193,14 +216,18 @@ impl Panel {
             self.id = Some(renderer.create_panel(self.px[0], self.px[1])?);
         }
         let input = self.input(time);
-        let (hovered, hold) = (self.hovered, self.hold);
+        let (hovered, hold, dot_apart) = (self.hovered, self.hold, self.dot_apart);
         let mut ui = ui;
         let out = self.ctx.run(input, |ctx| {
             crate::hands_free::clear_lists(ctx);
             ui(ctx);
             // The pointer's dot, drawn with the panel so it sits exactly on
-            // it (a quad layer would cover one drawn in the scene).
-            if hovered && let Some(p) = ctx.input(|i| i.pointer.hover_pos()) {
+            // it (a quad layer would cover one drawn in the scene), unless
+            // it is a layer of its own.
+            if hovered
+                && !dot_apart
+                && let Some(p) = ctx.input(|i| i.pointer.hover_pos())
+            {
                 let painter = ctx.layer_painter(egui::LayerId::new(
                     egui::Order::Debug,
                     egui::Id::new("pointer-dot"),
@@ -354,6 +381,108 @@ pub fn player_frame(anchor: Mat4, flat: bool, picture: [f32; 2], bar: [f32; 2]) 
     place_around(from, bar[0], bar[1], 0.0, 0.0)
 }
 
+/// Where a flat screen's middle sits: turned `yaw` and `pitch` (degrees)
+/// about the viewer, `distance` metres away, then raised `height` metres
+/// straight up the room, so raising it doesn't tilt it.
+pub fn flat_screen_pose(anchor: Mat4, yaw: f32, pitch: f32, distance: f32, height: f32) -> Mat4 {
+    let raised = anchor * Mat4::from_translation(Vec3::new(0.0, height, 0.0));
+    turned_with_picture(raised, yaw, pitch) * Mat4::from_translation(Vec3::new(0.0, 0.0, -distance))
+}
+
+/// How many degrees higher a flat screen's middle is, seen from the viewer,
+/// for being raised `height` metres (see [`flat_screen_pose`]): what turns
+/// the control bar and the subtitles up with it.
+pub fn screen_lift_deg(distance: f32, height: f32, pitch_deg: f32) -> f32 {
+    let p = pitch_deg.to_radians();
+    (height + distance * p.sin())
+        .atan2(distance * p.cos())
+        .to_degrees()
+        - pitch_deg
+}
+
+/// Where a ray meets a flat screen whose middle is at `pose` (facing its
+/// +Z), `shape` its width, height and curve (radians across its width, as
+/// from `Renderer::screen_shape`): how far along the ray, and across and up
+/// from its middle, metres along its surface, which runs on past its edges.
+/// As the renderer finds it, a curved screen being a cylinder round the
+/// viewer's side.
+pub fn on_screen(pose: Mat4, shape: Vec3, origin: Vec3, dir: Vec3) -> Option<(f32, Vec2)> {
+    let inv = pose.inverse();
+    let o = inv.transform_point3(origin);
+    let d = inv.transform_vector3(dir).normalize_or_zero();
+    let arc = shape.z;
+    if arc < 1e-3 {
+        if d.z >= -1e-6 {
+            return None;
+        }
+        let t = -o.z / d.z;
+        let p = o + t * d;
+        return (t > 0.0).then_some((t, Vec2::new(p.x, p.y)));
+    }
+    let r = shape.x / arc;
+    let (oc, dd) = (Vec2::new(o.x, o.z - r), Vec2::new(d.x, d.z));
+    let (qa, qb, qc) = (dd.dot(dd), 2.0 * oc.dot(dd), oc.dot(oc) - r * r);
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc < 0.0 || qa < 1e-9 {
+        return None;
+    }
+    let t = (-qb + disc.sqrt()) / (2.0 * qa);
+    let p = o + t * d;
+    (t > 0.0).then(|| (t, Vec2::new(p.x.atan2(r - p.z) * r, p.y)))
+}
+
+/// The point `at` metres across and up a screen of `shape` (see
+/// [`on_screen`]), in the screen's own space, and which way its surface
+/// runs there: across it, then up.
+pub fn screen_point(shape: Vec3, at: Vec2) -> (Vec3, Vec3) {
+    if shape.z < 1e-3 {
+        return (at.extend(0.0), Vec3::X);
+    }
+    let r = shape.x / shape.z;
+    let phi = at.x / r;
+    let p = Vec3::new(r * phi.sin(), at.y, r * (1.0 - phi.cos()));
+    (p, Vec3::new(phi.cos(), 0.0, phi.sin()))
+}
+
+/// Which corner of a screen `size` metres the point `at` on it (see
+/// [`on_screen`]) is within `reach` metres of, inside or out: x and y each
+/// 1 or -1.
+pub fn near_corner(at: Vec2, size: Vec2, reach: f32) -> Option<Vec2> {
+    let corner = Vec2::new(at.x.signum(), at.y.signum());
+    (at.distance(corner * size / 2.0) <= reach).then_some(corner)
+}
+
+/// How many times bigger a screen `size` metres becomes to bring its
+/// `corner` (x and y each 1 or -1) to `at` (see [`on_screen`]), keeping its
+/// shape: whichever of its width or height the point is further out along.
+/// It grows about its middle, unless that would take its bottom edge below
+/// `floor` (metres up the screen from its middle as drawn), which then
+/// holds the bottom edge; `unlifted` is where its middle would be were it
+/// not held up. Only the held corner's way out counts: across the middle,
+/// it is as small as it goes.
+pub fn corner_scale(at: Vec2, size: Vec2, corner: Vec2, unlifted: f32, floor: f32) -> f32 {
+    let size = size.max(Vec2::splat(1e-3));
+    let wide = 2.0 * (at.x * corner.x).max(0.0);
+    let free = 2.0 * ((at.y - unlifted) * corner.y).max(0.0);
+    let tall = if unlifted - free / 2.0 >= floor {
+        free
+    } else if corner.y > 0.0 {
+        at.y - floor
+    } else {
+        // A bottom corner held at the floor: only its width says.
+        0.0
+    };
+    (wide / size.x).max(tall / size.y)
+}
+
+/// How far a flat screen's lowest edge is above `clearance`, metres (below
+/// when negative, and it is lifted that much): its middle `middle` metres up
+/// the room, `half_height` metres tall either side of it and tilted back
+/// `pitch_deg` to face the viewer.
+pub fn above_floor(middle: f32, half_height: f32, pitch_deg: f32, clearance: f32) -> f32 {
+    middle - half_height * pitch_deg.to_radians().cos() - clearance
+}
+
 /// Where a ray meets the plane through `pose` facing its +Z: the distance
 /// along the ray, and the point in the plane's own coordinates.
 pub fn ray_to_plane(pose: Mat4, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
@@ -453,6 +582,8 @@ pub struct Aim {
     pub dir: Vec3,
     /// Index into the panel list and the hit position.
     pub hit: Option<(usize, f32, Pos2)>,
+    /// The hit panel's orientation and metres per point, for the dot.
+    face: Option<(Quat, f32)>,
 }
 
 impl Aim {
@@ -464,7 +595,17 @@ impl Aim {
             .filter(|(_, p)| p.visible)
             .filter_map(|(i, p)| p.hit(origin, dir).map(|(t, point)| (i, t, point)))
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        Self { origin, dir, hit }
+        let face = hit.map(|(i, _, _)| {
+            let p = &panels[i];
+            let rot = p.pose.to_scale_rotation_translation().1;
+            (rot, p.size.x / p.points().x)
+        });
+        Self {
+            origin,
+            dir,
+            hit,
+            face,
+        }
     }
 }
 
@@ -474,6 +615,19 @@ impl Aim {
 /// degrees of the ray (the main panel is about 18 points a degree).
 const CLICK_REACH: f32 = 40.0;
 const MOUSE_CLICK_REACH: f32 = 6.0;
+
+const DISTANCE_FACTOR: &str = "distance-factor";
+
+/// Across the dot, in panel points: as drawn in a panel's picture.
+const DOT_POINTS: f32 = 14.0;
+
+/// How many times its usual distance the panel drawn by `ctx` is (see
+/// [`Panel::set_distance_factor`]): a wander in points that is the same
+/// angle of the ray at any distance is this many times bigger.
+pub fn distance_factor(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(egui::Id::new(DISTANCE_FACTOR)))
+        .unwrap_or(1.0)
+}
 
 #[derive(Default)]
 pub struct Pointer {
@@ -488,8 +642,6 @@ pub struct Pointer {
     pressed_hand: Option<usize>,
     /// The active press came from a mouse rather than a controller hand.
     pressed_mouse: bool,
-    /// Panels currently use [`MOUSE_CLICK_REACH`] rather than [`CLICK_REACH`].
-    mouse_reach: bool,
     hovered_panel: Option<usize>,
     /// That panel is display-only.
     hovering_display_only: bool,
@@ -497,6 +649,10 @@ pub struct Pointer {
     /// only then: it's up while you watch, with the rays hidden.
     pub rays_shown: bool,
     pub aims: [Option<Aim>; 2],
+    /// How far along each hand's ray a flat screen is, where it points at
+    /// the screen (or just off a corner) and at no panel: the ray ends there,
+    /// so you can see what it points at.
+    pub screen_reach: [Option<f32>; 2],
 }
 
 /// Result of routing mouse input to panels.
@@ -519,6 +675,8 @@ pub struct Routed {
     /// A grip was squeezed while that hand pointed at a panel: (panel, hand),
     /// to move the panel.
     pub grab: Option<(usize, usize)>,
+    /// A grip was squeezed while that hand pointed at no panel.
+    pub grip_outside: Option<usize>,
 }
 
 impl Pointer {
@@ -548,7 +706,7 @@ impl Pointer {
         (pos, rot): (Vec3, Quat),
         move_dot: bool,
     ) -> Option<(usize, Pos2)> {
-        self.set_mouse_reach(panels, false);
+        Self::set_reach(panels, false);
         if self.pressed_mouse {
             self.let_go(panels, None);
         }
@@ -574,7 +732,7 @@ impl Pointer {
         alt_held: bool,
         wheel_lines: egui::Vec2,
     ) -> MouseRouted {
-        self.set_mouse_reach(panels, true);
+        Self::set_reach(panels, true);
         if self.pressed_hand.is_some() {
             self.let_go(panels, None);
         }
@@ -623,18 +781,18 @@ impl Pointer {
         routed
     }
 
-    fn set_mouse_reach(&mut self, panels: &mut [&mut Panel], mouse: bool) {
-        if self.mouse_reach == mouse {
-            return;
-        }
-        self.mouse_reach = mouse;
-        let dist = if mouse {
-            MOUSE_CLICK_REACH
-        } else {
-            CLICK_REACH
-        };
+    /// A ray's reach is an angle: on a panel pushed further away, the same
+    /// wander covers more of it.
+    fn set_reach(panels: &mut [&mut Panel], mouse: bool) {
         for p in panels {
-            p.ctx.options_mut(|o| o.input_options.max_click_dist = dist);
+            let dist = if mouse {
+                MOUSE_CLICK_REACH
+            } else {
+                CLICK_REACH * distance_factor(&p.ctx)
+            };
+            if p.ctx.options(|o| o.input_options.max_click_dist) != dist {
+                p.ctx.options_mut(|o| o.input_options.max_click_dist = dist);
+            }
         }
     }
 
@@ -661,7 +819,7 @@ impl Pointer {
 
     /// Routes the hands' rays and triggers into panel events.
     pub fn route(&mut self, panels: &mut [&mut Panel], hands: &[Hand; 2], dt: f32) -> Routed {
-        self.set_mouse_reach(panels, false);
+        Self::set_reach(panels, false);
         if self.pressed_mouse {
             self.let_go(panels, None);
         }
@@ -712,8 +870,12 @@ impl Pointer {
                 p.push(Event::PointerMoved(pos + egui::Vec2::splat(1e4)));
             }
             p.push(Event::PointerMoved(pos));
-            let stick = hands[self.active].stick;
-            if stick.y.abs() > 0.2 && !p.display_only {
+            // A hand holding something with its grip pushes it with its
+            // thumbstick, and doesn't scroll what it points at.
+            let h = &hands[self.active];
+            let gripping = h.squeeze > crate::controls::GRIP * crate::controls::GRIP_HOLD;
+            let stick = h.stick;
+            if stick.y.abs() > 0.2 && !p.display_only && !gripping {
                 p.push(Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, stick.y * 900.0 * dt),
@@ -727,9 +889,12 @@ impl Pointer {
             let grip = h.squeeze > crate::controls::GRIP;
             if grip
                 && !self.grips[i]
-                && let Some((pi, _, _)) = self.aims[i].and_then(|a| a.hit)
+                && let Some(aim) = self.aims[i]
             {
-                routed.grab = Some((pi, i));
+                match aim.hit {
+                    Some((pi, _, _)) => routed.grab = Some((pi, i)),
+                    None => routed.grip_outside = Some(i),
+                }
             }
             self.grips[i] = grip;
         }
@@ -774,6 +939,21 @@ impl Pointer {
         self.pressed_panel
     }
 
+    /// How long hand `i`'s ray was drawn last, if it was.
+    pub fn reach(&self, i: usize) -> Option<f32> {
+        self.aims[i].as_ref().map(|a| self.ray_length(i, a))
+    }
+
+    /// How long hand `i`'s ray is drawn: to the panel it points at (5 m at
+    /// most), else the flat screen, else 2 m.
+    fn ray_length(&self, i: usize, a: &Aim) -> f32 {
+        match (a.hit, self.screen_reach[i]) {
+            (Some((_, t, _)), _) => t.min(5.0),
+            (None, Some(t)) => t,
+            (None, None) => 2.0,
+        }
+    }
+
     /// Pointer rays and cursor dots to draw.
     pub fn quads(&self, eye: Vec3, show: bool) -> Vec<QuadDraw> {
         let mut out = Vec::new();
@@ -783,7 +963,7 @@ impl Pointer {
         for (i, aim) in self.aims.iter().enumerate() {
             let Some(a) = aim else { continue };
             let active = i == self.active;
-            let len = a.hit.map(|h| h.1).unwrap_or(2.0).min(5.0);
+            let len = self.ray_length(i, a);
             let end = a.origin + a.dir * len;
             let alpha = if active { 0.85 } else { 0.35 };
             let color = [0.55 * alpha, 0.75 * alpha, 1.0 * alpha, alpha];
@@ -798,8 +978,16 @@ impl Pointer {
         out
     }
 
+    /// Whether a hand's ray drives the pointer, rather than the head or the
+    /// mouse.
+    pub fn hands_point(&self) -> bool {
+        self.aims.iter().any(Option::is_some)
+    }
+
     /// The rays as quad layers: each a thin strip from the hand to what it
-    /// points at, turned to face the eye. (The dot is drawn on the panel.)
+    /// points at, turned to face the eye, then the active hand's dot where
+    /// it lands. The dot is a layer too, so it moves with its ray: painted
+    /// into the panel's picture, it showed a frame or more behind.
     pub fn ray_layers(&self, eye: Vec3, show: bool) -> Vec<crate::app::LayerDraw> {
         let mut out = Vec::new();
         if !show {
@@ -808,7 +996,7 @@ impl Pointer {
         for (i, aim) in self.aims.iter().enumerate() {
             let Some(a) = aim else { continue };
             let active = i == self.active;
-            let len = a.hit.map(|h| h.1).unwrap_or(2.0).min(5.0) - 0.02;
+            let len = self.ray_length(i, a) - 0.02;
             if len <= 0.01 {
                 continue;
             }
@@ -828,6 +1016,14 @@ impl Pointer {
                 size: Vec2::new(len, if active { 0.006 } else { 0.004 }),
             });
         }
+        if let Some(a) = self.aims[self.active]
+            && let (Some((_, t, _)), Some((rot, metres_per_point))) = (a.hit, a.face)
+        {
+            out.push(crate::app::LayerDraw::Dot {
+                pose: (a.origin + a.dir * t, rot),
+                size: Vec2::splat(DOT_POINTS * metres_per_point),
+            });
+        }
         out
     }
 }
@@ -842,6 +1038,68 @@ mod tests {
         p.pose = Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0));
         p.visible = true;
         p
+    }
+
+    #[test]
+    fn a_ray_finds_a_screens_corners_flat_or_curved() {
+        // A default screen: 6 m by 3.375 m, 4 m ahead.
+        let pose = Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0));
+        let size = Vec2::new(6.0, 3.375);
+        for arc in [0.0, 1.0] {
+            let shape = size.extend(arc);
+            // Aimed where the top right corner is drawn, a ray meets it.
+            let (corner, _) = screen_point(shape, size / 2.0);
+            let dir = pose.transform_point3(corner).normalize();
+            let (_, at) = on_screen(pose, shape, Vec3::ZERO, dir).expect("meets it");
+            assert!(at.abs_diff_eq(size / 2.0, 1e-3), "{arc}: {at}");
+            assert_eq!(near_corner(at, size, 0.3), Some(Vec2::ONE));
+        }
+        // Just outside a corner counts too; the middle doesn't.
+        let outside = size / 2.0 + Vec2::splat(0.1);
+        assert_eq!(near_corner(outside, size, 0.3), Some(Vec2::ONE));
+        assert_eq!(
+            near_corner(Vec2::new(-2.9, -1.6), size, 0.3),
+            Some(Vec2::NEG_ONE)
+        );
+        assert_eq!(near_corner(Vec2::ZERO, size, 0.3), None);
+        // Taken out to twice the corner's width or height, whichever is
+        // further, it doubles about its middle; across the middle, it is as
+        // small as it goes.
+        let free = |at: Vec2, corner| corner_scale(at, size, corner, 0.0, f32::NEG_INFINITY);
+        assert!((free(Vec2::new(6.0, 0.5), Vec2::ONE) - 2.0).abs() < 1e-5);
+        assert!((free(Vec2::new(1.0, 3.375), Vec2::ONE) - 2.0).abs() < 1e-5);
+        assert_eq!(free(Vec2::new(-1.0, -1.0), Vec2::ONE), 0.0);
+        // Held up off the floor (its middle would be 0.5 m lower), the
+        // bottom edge stays where it is: the top grows to the pointer, and a
+        // bottom corner goes by its width alone.
+        let held = |at: Vec2, corner| corner_scale(at, size, corner, -0.5, -1.6875);
+        let top = held(Vec2::new(1.0, 2.0), Vec2::ONE);
+        assert!((top * 3.375 - (2.0 + 1.6875)).abs() < 1e-4, "{top}");
+        let bottom = held(Vec2::new(3.3, -2.5), Vec2::new(1.0, -1.0));
+        assert!((bottom - 1.1).abs() < 1e-5, "{bottom}");
+        // A screen 2 m above clearance, 1.7 m either side of its middle.
+        assert!((above_floor(3.7, 1.7, 0.0, 0.0) - 2.0).abs() < 1e-5);
+        assert!(above_floor(1.2, 1.7, 0.0, 0.1) < 0.0, "lifted");
+        // Facing away, a ray meets nothing.
+        assert!(on_screen(pose, size.extend(0.0), Vec3::ZERO, Vec3::Z).is_none());
+    }
+
+    #[test]
+    fn a_raised_flat_screen_goes_straight_up_and_stays_upright() {
+        let pose = flat_screen_pose(Mat4::IDENTITY, 0.0, 0.0, 4.0, 1.0);
+        let (_, rot, at) = pose.to_scale_rotation_translation();
+        assert!(at.abs_diff_eq(Vec3::new(0.0, 1.0, -4.0), 1e-5), "{at}");
+        assert!(rot.abs_diff_eq(Quat::IDENTITY, 1e-5), "upright: {rot}");
+        // Its middle is 14° higher, which the bar and subtitles follow.
+        assert!((screen_lift_deg(4.0, 1.0, 0.0) - 14.036).abs() < 1e-2);
+        assert!(screen_lift_deg(4.0, 0.0, 10.0).abs() < 1e-4);
+        // Swung up 10° as well: raised along the room's up, not the screen's.
+        let pose = flat_screen_pose(Mat4::IDENTITY, 0.0, 10.0, 4.0, 1.0);
+        let at = pose.w_axis.truncate();
+        let swung = 4.0 * 10f32.to_radians().sin();
+        assert!((at.y - (1.0 + swung)).abs() < 1e-4, "{at}");
+        let lift = screen_lift_deg(4.0, 1.0, 10.0);
+        assert!(((10.0 + lift).to_radians().tan() - at.y / -at.z).abs() < 1e-4);
     }
 
     #[test]
@@ -953,7 +1211,8 @@ mod tests {
         hands[1].aim = at(400.0, 200.0);
         frame(&mut p, &mut ptr, &hands);
         frame(&mut p, &mut ptr, &hands);
-        let mut press_and_wander = |by: f32| {
+        let mut press_and_wander = |by: f32, distance_factor: f32| {
+            p.set_distance_factor(distance_factor);
             hands[1].aim = at(400.0, 200.0);
             frame(&mut p, &mut ptr, &hands);
             hands[1].trigger = 1.0;
@@ -963,9 +1222,11 @@ mod tests {
             hands[1].trigger = 0.0;
             frame(&mut p, &mut ptr, &hands);
         };
-        press_and_wander(CLICK_REACH - 5.0);
-        press_and_wander(CLICK_REACH + 5.0);
-        assert_eq!(clicks, 1);
+        press_and_wander(CLICK_REACH - 5.0, 1.0);
+        press_and_wander(CLICK_REACH + 5.0, 1.0);
+        // Pushed twice as far back, the same angle is twice the points.
+        press_and_wander(2.0 * CLICK_REACH - 5.0, 2.0);
+        assert_eq!(clicks, 2);
     }
 
     /// A header, then a list of `rows` below it (50 points each): its scroll
@@ -1546,6 +1807,53 @@ mod tests {
         hands[1].trigger = 0.0;
         frame(&mut p, &mut ptr, &hands, &mut typed);
         assert_eq!(typed, vec!['A', 'B']);
+    }
+
+    #[test]
+    fn a_ray_off_the_panels_ends_on_the_screen() {
+        let mut p = panel_in_front();
+        let mut ptr = Pointer::default();
+        let mut hands = [Hand::default(), Hand::default()];
+        hands[1].aim = Some((Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI)));
+        ptr.route(&mut [&mut p], &hands, 0.016);
+        let end = |ptr: &Pointer| {
+            let c = ptr.quads(Vec3::Y, true)[0].corners;
+            ((c[2] + c[3]) / 2.0).length()
+        };
+        assert!((end(&ptr) - 2.0).abs() < 1e-4, "{}", end(&ptr));
+        ptr.screen_reach[1] = Some(4.5);
+        assert!((end(&ptr) - 4.5).abs() < 1e-4, "{}", end(&ptr));
+    }
+
+    #[test]
+    fn a_grip_takes_hold_and_its_thumbstick_scrolls_nothing() {
+        let mut p = panel_in_front();
+        let mut ptr = Pointer::default();
+        let mut hands = [Hand::default(), Hand::default()];
+        hands[1].aim = Some((Vec3::ZERO, Quat::IDENTITY));
+        hands[1].stick = Vec2::new(0.0, 1.0);
+        let wheeled = |p: &mut Panel| {
+            let any = p
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::MouseWheel { .. }));
+            p.events.clear();
+            any
+        };
+        ptr.route(&mut [&mut p], &hands, 0.016);
+        assert!(wheeled(&mut p), "the stick scrolls what it points at");
+        hands[1].squeeze = 1.0;
+        let r = ptr.route(&mut [&mut p], &hands, 0.016);
+        assert_eq!(r.grab, Some((0, 1)));
+        assert!(!wheeled(&mut p), "held, it pushes the panel instead");
+
+        // Squeezed pointing at no panel: the screen's to take.
+        hands[1].squeeze = 0.0;
+        ptr.route(&mut [&mut p], &hands, 0.016);
+        hands[1].aim = Some((Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI)));
+        hands[1].squeeze = 1.0;
+        let r = ptr.route(&mut [&mut p], &hands, 0.016);
+        assert_eq!((r.grab, r.grip_outside), (None, Some(1)));
     }
 
     #[test]

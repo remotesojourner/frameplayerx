@@ -132,6 +132,8 @@ impl Sim {
                 display_hz: None,
                 recentred: false,
                 unfocused: false,
+                // Its eyes stand above the floor at 0.
+                floor: Some(0.0),
             },
         );
         if let Err(e) = self.renderer.set_video(out.frame.as_ref()) {
@@ -440,6 +442,24 @@ impl Sim {
                 self.app.repaint_all();
                 self.run_frames(3)?;
             }
+            // A battery this full, charging with "charging", for the clocks.
+            Some("battery") => {
+                let percent = parts.get(1).and_then(|p| p.parse().ok()).unwrap_or(80);
+                self.app.battery = Some(crate::battery::Battery {
+                    percent,
+                    charging: parts.get(2) == Some(&"charging"),
+                });
+                self.app.battery_due = Instant::now() + Duration::from_secs(3600);
+                self.app.repaint_all();
+                self.run_frames(3)?;
+            }
+            // The picker on the subtitles' size, height, depth and colour.
+            Some("subtitle-style") => {
+                self.app.ui.tracks_open = true;
+                self.app.ui.subtitle_style_open = true;
+                self.app.repaint_all();
+                self.run_frames(3)?;
+            }
             Some("subtitle-preview") => {
                 subtitle_preview(&mut self.app, parts.get(1).copied().unwrap_or("results"))?;
                 self.app.repaint_all();
@@ -484,9 +504,12 @@ impl Sim {
                     Some("classic") => Classic,
                     Some("luxe") => Luxe,
                     Some("dark") => Colour,
+                    Some("aurora") => Aurora,
                     Some("global") if local => UseGlobal,
                     _ => {
-                        return Err("expected classic, luxe, dark, or global for a video".into());
+                        return Err(
+                            "expected classic, luxe, dark, aurora, or global for a video".into(),
+                        );
                     }
                 };
                 if local {
@@ -545,19 +568,32 @@ impl Sim {
                 self.run_frames(3)?;
             }
             // The notice for software decoding falling behind, as a 10-bit
-            // VP9 video gets it.
+            // VP9 video gets it, or with `slow-decode failed` as an HEVC one
+            // gets it when the hardware decoder didn't start.
             Some("slow-decode") => {
+                let failed = parts.get(1) == Some(&"failed");
                 if let Some(p) = &mut self.app.playback {
                     let v = p.player.info().video_stream().cloned();
                     if let Some(mut v) = v {
-                        v.codec = "vp9".into();
-                        v.bit_depth = 10;
-                        v.pixel_format = "yuv420p10le".into();
+                        if failed {
+                            v.codec = "hevc".into();
+                            v.bit_depth = 8;
+                            v.pixel_format = "yuv420p".into();
+                        } else {
+                            v.codec = "vp9".into();
+                            v.bit_depth = 10;
+                            v.pixel_format = "yuv420p10le".into();
+                        }
                         p.notice = Some(crate::playback::slow_decode_notice(
                             &v,
                             true,
-                            None,
-                            &Default::default(),
+                            failed.then_some(
+                                "unsupported: V4L2 STREAMON capture: Cannot allocate memory",
+                            ),
+                            &fp_media::SessionHolders {
+                                nobody_else: failed,
+                                ..Default::default()
+                            },
                         ));
                     }
                 }

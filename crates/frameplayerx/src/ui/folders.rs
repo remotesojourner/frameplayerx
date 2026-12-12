@@ -252,6 +252,36 @@ fn counts(shown: &[Entry]) -> String {
     parts.join("  ·  ")
 }
 
+/// On a video's picture, as on a card: how far it was watched, and a check
+/// once watched.
+fn watch_marks(painter: &egui::Painter, pic: egui::Rect, e: &Entry) {
+    if let Some(p) = e.progress.filter(|p| *p > 0.005) {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(pic.left() + 8.0, pic.bottom() - 8.0),
+            egui::pos2(pic.right() - 8.0, pic.bottom() - 4.0),
+        );
+        painter.rect_filled(
+            bar,
+            egui::CornerRadius::same(2),
+            Color32::from_black_alpha(140),
+        );
+        let mut done = bar;
+        done.set_width(bar.width() * p.min(1.0));
+        painter.rect_filled(done, egui::CornerRadius::same(2), theme::ACCENT);
+    }
+    if e.played {
+        let center = pic.right_top() + Vec2::new(-16.0, 16.0);
+        painter.circle_filled(center, 11.0, Color32::from_black_alpha(170));
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            icons::CHECK_CIRCLE,
+            theme::icon_fill(19.0),
+            theme::ACCENT_HOVER,
+        );
+    }
+}
+
 /// One folder or video: whether it was clicked, and whether a video's "…"
 /// was (Play next, Add to queue, Add to playlist).
 fn row(ui: &mut egui::Ui, v: &mut View, e: &Entry) -> (bool, bool) {
@@ -281,19 +311,22 @@ fn row(ui: &mut egui::Ui, v: &mut View, e: &Entry) -> (bool, bool) {
                 theme::WARN,
             );
         }
-        _ => match e.thumbnail_url.as_deref().and_then(|u| v.thumbs.get(u)) {
-            Some(tex) => super::thumbs::paint_cover_rounded(&painter, thumb, &tex, 10),
-            None => {
-                painter.rect_filled(thumb, egui::CornerRadius::same(10), theme::SURFACE_2);
-                painter.text(
-                    thumb.center(),
-                    Align2::CENTER_CENTER,
-                    icons::FILM_STRIP,
-                    theme::icon(28.0),
-                    theme::TEXT_3,
-                );
+        _ => {
+            match e.thumbnail_url.as_deref().and_then(|u| v.thumbs.get(u)) {
+                Some(tex) => super::thumbs::paint_cover_rounded(&painter, thumb, &tex, 10),
+                None => {
+                    painter.rect_filled(thumb, egui::CornerRadius::same(10), theme::SURFACE_2);
+                    painter.text(
+                        thumb.center(),
+                        Align2::CENTER_CENTER,
+                        icons::FILM_STRIP,
+                        theme::icon(28.0),
+                        theme::TEXT_3,
+                    );
+                }
             }
-        },
+            watch_marks(&painter, thumb, e);
+        }
     }
     let title = if e.kind == EntryKind::Directory {
         e.name.clone()

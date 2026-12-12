@@ -5,7 +5,7 @@
 use super::theme::{self, Weight};
 use super::widgets::{self, Kind, ListArea, Tip};
 use super::{Action, SettingsTab, View, icons};
-use crate::settings::HapticDeviceConfig;
+use crate::settings::{HapticDeviceConfig, SCREEN_HEIGHT_MAX};
 use egui::{Align2, Color32, RichText, Sense, Vec2};
 
 fn tabs() -> [(SettingsTab, &'static str, &'static str); 12] {
@@ -214,9 +214,18 @@ fn controller(ui: &mut egui::Ui, v: &mut View) {
     widgets::rows(ui, |r| {
         for (k, d) in [
             (tr!("settings-trigger"), tr!("settings-trigger-desc")),
+            (tr!("settings-grip-panel"), tr!("settings-grip-panel-desc")),
+            (
+                tr!("settings-grip-corner"),
+                tr!("settings-grip-corner-desc"),
+            ),
             (
                 tr!("settings-grip-trigger"),
                 tr!("settings-grip-trigger-desc"),
+            ),
+            (
+                tr!("settings-holding-stick"),
+                tr!("settings-holding-stick-desc"),
             ),
             (tr!("settings-both-grips"), tr!("settings-both-grips-desc")),
             (
@@ -639,8 +648,13 @@ fn playback(ui: &mut egui::Ui, v: &mut View) {
 
 /// Where videos start: the defaults for a video with no adjustments saved.
 fn video_position(ui: &mut egui::Ui, v: &mut View) {
-    let d = &mut v.settings.default_view;
     note(ui, tr!("settings-video-position-desc"));
+    // Here too, so the browse panel can be put back without a video open.
+    let moved = super::player::placement_moved(v.settings, v.playback.as_deref());
+    widgets::rows(ui, |r| {
+        super::player::placement_row(r, tr!("settings-placement-desc"), moved, v.actions);
+    });
+    let d = &mut v.settings.default_view;
     heading(ui, tr!("settings-flat-videos"));
     widgets::rows(ui, |r| {
         r.slider(
@@ -656,10 +670,19 @@ fn video_position(ui: &mut egui::Ui, v: &mut View) {
             tr!("settings-screen-width"),
             Some(tr!("settings-screen-width-desc")),
             &mut d.screen_width,
-            0.5..=30.0,
+            crate::settings::SCREEN_WIDTH,
             6.0,
             " m",
             1,
+        );
+        r.slider(
+            tr!("settings-screen-height"),
+            Some(tr!("adjust-screen-height-desc")),
+            &mut d.screen_height,
+            -SCREEN_HEIGHT_MAX..=SCREEN_HEIGHT_MAX,
+            0.0,
+            " m",
+            2,
         );
         r.slider(
             tr!("settings-screen-curvature"),
@@ -708,13 +731,12 @@ fn video_position(ui: &mut egui::Ui, v: &mut View) {
     });
     heading(ui, tr!("settings-background"));
     super::player::global_background(ui, v.settings);
-    // Whatever the background here: a video can pick a cinema of its own.
-    if fp_render::CinemaRoom::any_available() {
-        heading(ui, tr!("settings-cinema"));
-        note(ui, tr!("settings-cinema-desc"));
-        ui.add_space(6.0);
-        super::player::house_lights(ui, &mut v.settings.house_lights);
-    }
+    // Whatever the background here: a video can pick the aurora or a cinema
+    // of its own.
+    heading(ui, tr!("settings-dimming"));
+    note(ui, tr!("settings-dimming-desc"));
+    ui.add_space(6.0);
+    super::player::house_lights(ui, &mut v.settings.house_lights);
 }
 
 /// How videos look until they are adjusted: the picture, and a 3D video's
@@ -724,8 +746,8 @@ fn picture(ui: &mut egui::Ui, v: &mut View) {
     note(ui, tr!("settings-picture-desc"));
     heading(ui, tr!("settings-all-videos"));
     super::player::picture_tab(ui, d);
-    heading(ui, tr!("settings-3d-videos"));
-    super::player::stereo_tab(ui, d, None, true, false);
+    heading(ui, tr!("adjust-vr"));
+    super::player::vr_tab(ui, d, None, true);
 }
 
 fn sound(ui: &mut egui::Ui, v: &mut View) {
@@ -844,6 +866,13 @@ fn subtitles(ui: &mut egui::Ui, s: &mut crate::settings::Settings, languages_ope
             0,
         );
     });
+    ui.add_space(14.0);
+    widgets::section_label(ui, tr!("settings-subtitle-colour"));
+    ui.add_space(6.0);
+    let white = fp_core::view::SUBTITLE_COLOUR;
+    let mut c = s.default_view.subtitle_colour.unwrap_or(white);
+    super::player::subtitle_colour_choice(ui, &mut c, white, false);
+    s.default_view.subtitle_colour = (c != white).then_some(c);
 }
 
 fn passthrough(ui: &mut egui::Ui, v: &mut View) {

@@ -19,7 +19,7 @@ use gpu_allocator::MemoryLocation;
 
 /// Angles from the gaze, in degrees, past which a fragment shades 2x2
 /// pixels, then 4x4.
-fn zones(level: Foveation) -> Option<(f32, f32)> {
+pub(crate) fn zones(level: Foveation) -> Option<(f32, f32)> {
     match level {
         Foveation::Off => None,
         Foveation::Low => Some((30.0, 45.0)),

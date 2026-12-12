@@ -62,6 +62,8 @@ pub struct XrSession {
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::Vulkan>,
     space: xr::Space,
+    /// The play space is STAGE, whose origin is on the floor.
+    on_floor: bool,
     view_space: xr::Space,
     eyes: Vec<Eye>,
     pub extent: vk::Extent2D,
@@ -165,6 +167,7 @@ impl XrSession {
             waiter,
             stream,
             space,
+            on_floor: base == xr::ReferenceSpaceType::STAGE,
             view_space,
             eyes,
             extent,
@@ -216,6 +219,12 @@ impl XrSession {
 
     pub fn state(&self) -> xr::SessionState {
         self.state
+    }
+
+    /// The floor's height in the play space, metres, where the runtime knows
+    /// it: the STAGE space's origin is on the floor.
+    pub fn floor(&self) -> Option<f32> {
+        self.on_floor.then_some(0.0)
     }
 
     /// Whether the runtime supports a blend mode showing the real world.

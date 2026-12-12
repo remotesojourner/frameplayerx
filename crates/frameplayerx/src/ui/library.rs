@@ -246,7 +246,9 @@ fn nav(ui: &mut egui::Ui, v: &mut View) {
             theme::font(Weight::SemiBold, 16.0),
             theme::TEXT_2,
         );
-        let right = if v.playback.is_some() { 326.0 } else { 176.0 } + clock.size().x + 8.0;
+        let battery = if v.battery.is_some() { 34.0 } else { 0.0 };
+        let right =
+            if v.playback.is_some() { 326.0 } else { 176.0 } + clock.size().x + 8.0 + battery;
         let labelled = ui.available_width() >= labels + right;
         for (s, icon, label) in tabs {
             let selected = v.state.screen == s && v.state.picking.is_none();
@@ -285,6 +287,11 @@ fn nav(ui: &mut egui::Ui, v: &mut View) {
                 .clicked()
             {
                 v.actions.push(Action::ToggleHandsFree);
+            }
+            if let Some(b) = v.battery {
+                let (icon, color) = widgets::battery_icon(b);
+                ui.label(RichText::new(icon).font(theme::icon(24.0)).color(color))
+                    .tip(&widgets::battery_text(b));
             }
             ui.label(clock);
             if let Some(s) = &v.state.worker_status {

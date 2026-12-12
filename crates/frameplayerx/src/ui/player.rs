@@ -4,10 +4,11 @@ use super::theme::Weight;
 use super::widgets::{Kind, ListArea, Tip};
 use super::{Action, View, depth, fmt_time, icons, premium, theme, widgets};
 use crate::playback::{MAX_DELAY_MS, Quality, Timing, TrackKind};
+use crate::settings::SCREEN_HEIGHT_MAX;
 use crate::subtitles::Pick;
 use egui::{Align, Color32, Layout, RichText, Sense, Vec2};
 use fp_core::format::{Projection, StereoLayout, VideoFormat};
-use fp_core::view::{BackgroundEnvironment, ViewSettings};
+use fp_core::view::{BackgroundEnvironment, SUBTITLE_COLOUR, ViewSettings};
 use fp_media::PlayerState;
 use fp_render::CinemaRoom;
 
@@ -256,6 +257,7 @@ pub(crate) fn control_bar(
                 ui,
                 pb,
                 v.state,
+                v.actions,
                 v.settings.hardware_decoding,
                 &v.settings.subtitle_language,
             );
@@ -318,6 +320,7 @@ fn title_row(
     ui: &mut egui::Ui,
     pb: &crate::playback::Playback,
     state: &mut super::UiState,
+    actions: &mut Vec<Action>,
     hardware_decoding: bool,
     language: &str,
 ) {
@@ -345,10 +348,16 @@ fn title_row(
             let notice = pb.notice.clone().or_else(|| pb.damage_notice());
             match (pb.player.error(), notice) {
                 (Some(e), _) => {
-                    warning_pill(ui, tr!("player-error-pill"), theme::ERROR).tip(&e);
+                    warning_pill(ui, tr!("player-error-pill"), theme::ERROR, false).tip(&e);
                 }
                 (None, Some(n)) => {
-                    warning_pill(ui, &n.label, theme::WARN).tip(&n.detail);
+                    if warning_pill(ui, &n.label, theme::WARN, n.retry)
+                        .tip(&n.detail)
+                        .clicked()
+                        && n.retry
+                    {
+                        actions.push(Action::RetryHardwareDecoder);
+                    }
                 }
                 (None, None) => {}
             }
@@ -524,6 +533,12 @@ fn show_toast(ctx: &egui::Context, state: &super::UiState) {
                     .color(theme::TEXT),
             );
         });
+    } else if let Some(title) = &state.opening {
+        widgets::status_pill(ctx, egui::Align2::CENTER_CENTER, Vec2::ZERO, |ui| {
+            ui.add(egui::Spinner::new().size(20.0));
+            let title = widgets::display_title(title);
+            widgets::toast_text(ui, &tr!("library-opening", title = title));
+        });
     } else if let Some((text, _)) = &state.toast {
         widgets::status_pill(ctx, egui::Align2::CENTER_CENTER, Vec2::ZERO, |ui| {
             widgets::toast_line(ui, text);
@@ -531,8 +546,14 @@ fn show_toast(ctx: &egui::Context, state: &super::UiState) {
     }
 }
 
-/// A warning on the title row: a symbol and a few words, the rest in its tip.
-fn warning_pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
+/// A warning on the title row: a symbol and a few words, the rest in its tip;
+/// `selectable` when selecting it acts on the warning.
+fn warning_pill(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: Color32,
+    selectable: bool,
+) -> egui::Response {
     let painter = ui.painter();
     let icon = painter.layout_no_wrap(icons::WARNING.to_string(), theme::icon(16.0), color);
     let text = painter.layout_no_wrap(
@@ -544,15 +565,27 @@ fn warning_pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Respons
     let width = icon.size().x + GAP + text.size().x;
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(width, text.size().y) + Vec2::new(20.0, 10.0),
-        Sense::hover(),
+        if selectable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    pill_face(ui, &resp, false);
+    let lit = pill_face(ui, &resp, false);
+    // A selectable one brightens under the pointer, as buttons do.
+    let shown = if selectable {
+        color.lerp_to_gamma(Color32::WHITE, lit * 0.35)
+    } else {
+        color
+    };
     let left = rect.center().x - width / 2.0;
     let top = |height: f32| rect.center().y - height / 2.0;
     let text_at = egui::pos2(left + icon.size().x + GAP, top(text.size().y));
     let icon_at = egui::pos2(left, top(icon.size().y));
-    ui.painter().galley(icon_at, icon, color);
-    ui.painter().galley(text_at, text, color);
+    ui.painter()
+        .galley_with_override_text_color(icon_at, icon, shown);
+    ui.painter()
+        .galley_with_override_text_color(text_at, text, shown);
     resp
 }
 
@@ -650,8 +683,8 @@ fn seconds_to_end(duration: f64, position: f64, speed: f64, looping: bool) -> Op
         .then(|| (duration - position).max(0.0) / speed.max(0.01))
 }
 
-/// The time of day, and while the video has an end, when it ends: a pill
-/// on its own panel above the control bar's left end.
+/// The time of day, while the video has an end when it ends, and the
+/// battery: a pill on its own panel above the control bar's left end.
 pub fn clock_panel(ctx: &egui::Context, v: &mut View) {
     let Some(pb) = v.playback.as_deref() else {
         return;
@@ -675,13 +708,18 @@ pub fn clock_panel(ctx: &egui::Context, v: &mut View) {
         egui::Order::Foreground,
         egui::Id::new("clock"),
     ));
-    let g = painter.layout_no_wrap(
-        format!("{}  {text}", icons::CLOCK),
-        theme::font(Weight::SemiBold, 16.0),
-        theme::TEXT_2,
-    );
+    let g = painter.layout_no_wrap(text, theme::font(Weight::SemiBold, 16.0), theme::TEXT_2);
+    let battery = v.battery.map(|b| {
+        let (icon, color) = widgets::battery_icon(b);
+        (
+            painter.layout_no_wrap(icon.to_string(), theme::icon(20.0), color),
+            color,
+        )
+    });
+    const GAP: f32 = 10.0;
+    let width = g.size().x + battery.as_ref().map_or(0.0, |(b, _)| GAP + b.size().x);
     let screen = ctx.screen_rect();
-    let size = Vec2::new(g.size().x + 32.0, CLOCK_HEIGHT);
+    let size = Vec2::new(width + 32.0, CLOCK_HEIGHT);
     let rect = egui::Rect::from_min_size(
         egui::pos2(
             screen.left() + widgets::SHADOW_ROOM.left as f32,
@@ -690,7 +728,17 @@ pub fn clock_panel(ctx: &egui::Context, v: &mut View) {
         size,
     );
     widgets::slab(ctx, rect, size.y / 2.0);
-    painter.galley(rect.center() - g.size() / 2.0, g, theme::TEXT_2);
+    let left = rect.center().x - width / 2.0;
+    let text_w = g.size().x;
+    painter.galley(
+        egui::pos2(left, rect.center().y - g.size().y / 2.0),
+        g,
+        theme::TEXT_2,
+    );
+    if let Some((b, color)) = battery {
+        let at = egui::pos2(left + text_w + GAP, rect.center().y - b.size().y / 2.0);
+        painter.galley(at, b, color);
+    }
 }
 
 /// The clock's height in points.
@@ -1427,12 +1475,32 @@ fn tabs() -> [(&'static str, &'static str); 7] {
     [
         (icons::FRAME_CORNERS, tr!("adjust-format")),
         (icons::ARROWS_OUT_CARDINAL, tr!("adjust-position")),
-        (icons::CUBE, tr!("adjust-stereo")),
+        (icons::CUBE, tr!("adjust-vr")),
         (icons::SUN, tr!("adjust-picture")),
         (icons::EYEGLASSES, tr!("settings-passthrough")),
         (icons::LIST, tr!("adjust-chapters")),
         (icons::VIBRATE, tr!("settings-haptics")),
     ]
+}
+
+/// The VR tab in [`tabs`].
+const VR_TAB: usize = 2;
+/// The Haptics tab in [`tabs`].
+const HAPTICS_TAB: usize = 6;
+
+/// The tabs shown, by their place in [`tabs`]: VR only for a 3D 180°, 360°
+/// or fisheye video, as its depth and eye alignment do nothing for a flat
+/// screen and would only pull one picture apart, and Haptics only while
+/// haptics are on.
+fn tabs_shown(format: VideoFormat, haptics: bool) -> Vec<usize> {
+    let vr = format.stereo.is_stereo() && format.projection != Projection::Flat;
+    (0..tabs().len())
+        .filter(|&i| match i {
+            VR_TAB => vr,
+            HAPTICS_TAB => haptics,
+            _ => true,
+        })
+        .collect()
 }
 
 /// Format, view adjustments, tracks and haptics for the open video.
@@ -1461,20 +1529,23 @@ pub fn adjust_panel(ctx: &egui::Context, v: &mut View) {
             &mut v.state.presets_editing,
             v.actions,
         );
-        // Haptics is the last tab, left out while haptics are off.
         let all = tabs();
-        let tabs = &all[..all.len() - usize::from(!v.settings.haptics_enabled)];
-        if v.state.adjust_tab >= tabs.len() {
+        let shown = tabs_shown(pb.format, v.settings.haptics_enabled);
+        if !shown.contains(&v.state.adjust_tab) {
             v.state.adjust_tab = 0;
         }
+        let labels: Vec<_> = shown.iter().map(|&i| all[i]).collect();
         // No tab is lit while the presets are listed in place of its page.
         let lit = if v.state.presets_editing {
             usize::MAX
         } else {
-            v.state.adjust_tab
+            shown
+                .iter()
+                .position(|&i| i == v.state.adjust_tab)
+                .unwrap_or(0)
         };
-        if let Some(i) = widgets::segmented(ui, tabs, lit) {
-            v.state.adjust_tab = i;
+        if let Some(i) = widgets::segmented(ui, &labels, lit) {
+            v.state.adjust_tab = shown[i];
             v.state.presets_editing = false;
         }
         ui.add_space(10.0);
@@ -1502,19 +1573,25 @@ pub fn adjust_panel(ctx: &egui::Context, v: &mut View) {
                     0 => format_tab(ui, pb, v.settings, v.actions),
                     1 => {
                         let flat = pb.format.projection == Projection::Flat;
-                        let moved = v.settings.panel_offsets != Default::default()
-                            || (flat && (pb.settings.yaw, pb.settings.pitch) != (0.0, 0.0));
-                        position_tab(ui, &mut pb.settings, flat, moved, in_cinema, v.actions);
+                        let moved = placement_moved(v.settings, Some(pb));
+                        position_tab(
+                            ui,
+                            &mut pb.settings,
+                            &v.settings.default_view,
+                            flat,
+                            moved,
+                            in_cinema,
+                            v.actions,
+                        );
                         let rooms = pb.rooms_offered(v.settings, v.passthrough_available);
                         ui.add_space(6.0);
                         video_background(ui, &mut pb.settings, v.settings, rooms);
                     }
-                    2 => stereo_tab(
+                    VR_TAB => vr_tab(
                         ui,
                         &mut pb.settings,
                         Some(&v.settings.default_view),
                         pb.format.can_comfort_focus(),
-                        true,
                     ),
                     3 => picture_tab(ui, &mut pb.settings),
                     4 => {
@@ -1806,36 +1883,59 @@ fn format_tab(
     }
 }
 
+/// Whether Put back has anything to put back: a panel moved, or a playing
+/// flat screen turned or moved from where it starts.
+pub(super) fn placement_moved(
+    settings: &crate::settings::Settings,
+    pb: Option<&crate::playback::Playback>,
+) -> bool {
+    let d = &settings.default_view;
+    settings.panel_offsets != Default::default()
+        || pb.is_some_and(|pb| {
+            let s = &pb.settings;
+            pb.format.projection == Projection::Flat
+                && ((s.yaw, s.pitch) != (0.0, 0.0)
+                    || (s.screen_height, s.screen_distance) != (d.screen_height, d.screen_distance))
+        })
+}
+
+/// The row whose Put back sends a flat screen and the panels back where
+/// they start ([`Action::ResetPlacement`]).
+pub(super) fn placement_row(
+    r: &mut widgets::Rows,
+    desc: &str,
+    moved: bool,
+    actions: &mut Vec<Action>,
+) {
+    r.row(tr!("adjust-placement"), Some(desc), |ui| {
+        let button = ui.add_enabled_ui(moved, |ui| {
+            widgets::button(
+                ui,
+                Some(icons::ARROW_COUNTER_CLOCKWISE),
+                tr!("adjust-put-back"),
+                Kind::Secondary,
+            )
+        });
+        if button.inner.clicked() {
+            actions.push(Action::ResetPlacement);
+        }
+    });
+}
+
 /// Position tab: where the picture is, and for a flat screen its size (in
-/// a cinema, where you sit: `cinema` holds the distances that choose its
-/// front to back row).
+/// a cinema, `in_cinema`, its row places you). A slider resets to where
+/// videos start, `d` (Settings › Video position), a turn to none.
 fn position_tab(
     ui: &mut egui::Ui,
     s: &mut ViewSettings,
+    d: &ViewSettings,
     flat: bool,
     moved: bool,
     in_cinema: bool,
     actions: &mut Vec<Action>,
 ) {
-    let d = ViewSettings::default();
     widgets::rows(ui, |r| {
-        r.row(
-            tr!("adjust-placement"),
-            Some(tr!("adjust-placement-start-desc")),
-            |ui| {
-                let button = ui.add_enabled_ui(moved, |ui| {
-                    widgets::button(
-                        ui,
-                        Some(icons::ARROW_COUNTER_CLOCKWISE),
-                        tr!("adjust-put-back"),
-                        Kind::Secondary,
-                    )
-                });
-                if button.inner.clicked() {
-                    actions.push(Action::ResetPlacement);
-                }
-            },
-        );
+        placement_row(r, tr!("adjust-placement-start-desc"), moved, actions);
     });
     widgets::rows(ui, |r| {
         r.slider(
@@ -1872,31 +1972,50 @@ fn position_tab(
                 None,
                 &mut s.zoom,
                 0.5..=2.5,
-                1.0,
+                d.zoom,
                 "×",
                 2,
             );
         }
-        r.slider(
-            tr!("settings-height"),
-            Some(tr!("adjust-height-desc")),
-            &mut s.height,
-            -1.0..=1.0,
-            d.height,
-            " m",
-            2,
-        );
-        r.slider(
-            tr!("adjust-forward"),
-            Some(tr!("adjust-forward-desc")),
-            &mut s.forward,
-            -1.0..=1.0,
-            d.forward,
-            " m",
-            2,
-        );
+        // A flat screen of its own is raised instead, and its distance is
+        // how near it is; in a cinema, the row places you.
+        if !flat {
+            r.slider(
+                tr!("settings-height"),
+                Some(tr!("adjust-height-desc")),
+                &mut s.height,
+                -1.0..=1.0,
+                d.height,
+                " m",
+                2,
+            );
+            r.slider(
+                tr!("adjust-forward"),
+                Some(tr!("adjust-forward-desc")),
+                &mut s.forward,
+                -1.0..=1.0,
+                d.forward,
+                " m",
+                2,
+            );
+        } else if !in_cinema {
+            r.slider(
+                tr!("settings-height"),
+                Some(tr!("adjust-screen-height-desc")),
+                &mut s.screen_height,
+                -SCREEN_HEIGHT_MAX..=SCREEN_HEIGHT_MAX,
+                d.screen_height,
+                " m",
+                2,
+            );
+        }
     });
-    ui.label(RichText::new(tr!("adjust-position-hint")).color(theme::TEXT_3));
+    let hint = if flat && !in_cinema {
+        tr!("adjust-position-hint-flat")
+    } else {
+        tr!("adjust-position-hint")
+    };
+    ui.label(RichText::new(hint).color(theme::TEXT_3));
     if flat && !in_cinema {
         ui.add_space(6.0);
         widgets::section_label(ui, tr!("adjust-screen"));
@@ -1914,7 +2033,7 @@ fn position_tab(
                 tr!("adjust-width"),
                 Some(tr!("settings-screen-width-desc")),
                 &mut s.screen_width,
-                0.5..=30.0,
+                crate::settings::SCREEN_WIDTH,
                 d.screen_width,
                 " m",
                 1,
@@ -1924,7 +2043,7 @@ fn position_tab(
                 None,
                 &mut s.screen_curvature,
                 0.0..=1.0,
-                0.0,
+                d.screen_curvature,
                 "",
                 2,
             );
@@ -1932,17 +2051,14 @@ fn position_tab(
     }
 }
 
-/// Depth, comfort focus and eye alignment, with the subtitles' depth, size
-/// and height unless `subtitles` is off (Settings has them with the
-/// subtitles).
-pub(super) fn stereo_tab(
+/// Comfort focus, depth and eye alignment for a 3D 180°, 360° or fisheye
+/// video.
+pub(super) fn vr_tab(
     ui: &mut egui::Ui,
     s: &mut ViewSettings,
     global: Option<&ViewSettings>,
     can_focus: bool,
-    subtitles: bool,
 ) {
-    let d = ViewSettings::default();
     widgets::rows(ui, |r| {
         if can_focus {
             let desc = tr!("adjust-comfort-focus-desc");
@@ -1995,35 +2111,6 @@ pub(super) fn stereo_tab(
             "°",
             1,
         );
-        if subtitles {
-            r.slider(
-                tr!("settings-subtitle-depth"),
-                None,
-                &mut s.subtitle_distance,
-                0.8..=10.0,
-                d.subtitle_distance,
-                " m",
-                1,
-            );
-            r.slider(
-                tr!("settings-subtitle-size"),
-                None,
-                &mut s.subtitle_size,
-                0.5..=2.0,
-                d.subtitle_size,
-                "×",
-                2,
-            );
-            r.slider(
-                tr!("settings-subtitle-height"),
-                None,
-                &mut s.subtitle_height,
-                -40.0..=40.0,
-                d.subtitle_height,
-                "°",
-                0,
-            );
-        }
     });
 }
 
@@ -2282,6 +2369,7 @@ fn environment_picker(
     use BackgroundEnvironment::*;
     let choices = [
         (UseGlobal, tr!("background-use-global"), per_video),
+        (Aurora, tr!("background-aurora"), true),
         (Colour, tr!("background-colour"), true),
         (
             Classic,
@@ -2306,15 +2394,24 @@ fn environment_picker(
     picked
 }
 
-/// The background videos start with: a colour, or a cinema room when this
-/// build has one.
+/// The background videos start with: the aurora, a colour, or a cinema room
+/// when this build has one.
 pub(super) fn global_background(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
-    if CinemaRoom::any_available()
-        && let Some(environment) = environment_picker(ui, settings.environment(), false)
-    {
+    if let Some(environment) = environment_picker(ui, settings.environment(), false) {
         settings.set_environment(environment);
     }
-    if let Some(room) = crate::playback::room_for(settings.environment()) {
+    if settings.environment() == BackgroundEnvironment::Aurora {
+        ui.label(RichText::new(tr!("background-aurora-desc")).color(theme::TEXT_3));
+        ui.add_space(6.0);
+        screen_glow(ui, &mut settings.screen_glow);
+        // A colour is still round the videos that aren't flat.
+        ui.add_space(6.0);
+        background_controls(
+            ui,
+            &mut settings.default_view.background,
+            tr!("settings-background-others-desc"),
+        );
+    } else if let Some(room) = crate::playback::room_for(settings.environment()) {
         ui.label(RichText::new(tr!("background-room-desc")).color(theme::TEXT_3));
         let seat = Seat {
             row: settings.cinema_row(),
@@ -2426,8 +2523,8 @@ fn glow_rows(
     });
 }
 
-/// How much of a cinema's light stays on while a video plays, and how long
-/// it takes to go down, for every video in one.
+/// How much of the aurora's or a cinema's light stays on while a video
+/// plays, and how long it takes to go down, for every video in either.
 pub(super) fn house_lights(ui: &mut egui::Ui, lights: &mut crate::settings::HouseLights) {
     use crate::settings::{DEFAULT_HOUSE_LIGHTS_DIM_SECS, HOUSE_LIGHTS_DIM_SECS};
     let mut percent = lights.playing * 100.0;
@@ -2519,6 +2616,9 @@ fn video_background(
         UseGlobal => settings.environment(),
         own => own,
     };
+    if environment == Aurora && rooms {
+        return;
+    }
     if let Some(room) = crate::playback::room_for(environment).filter(|_| rooms) {
         let seat = Seat {
             row: view.cinema_row.unwrap_or_else(|| settings.cinema_row()),
@@ -2586,18 +2686,7 @@ fn colour_picker(
     });
     widgets::rows(ui, |r| {
         r.row(tr!("adjust-chroma-colour"), desc, |ui| {
-            let [cr, cg, cb] = c.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(64.0, 32.0), Sense::hover());
-            let p = ui.painter();
-            let radius = egui::CornerRadius::same(8);
-            p.rect_filled(rect, radius, Color32::from_rgb(cr, cg, cb));
-            // A dark colour would vanish into the card without an edge.
-            p.rect_stroke(
-                rect,
-                radius,
-                (1.0, Color32::from_white_alpha(60)),
-                egui::StrokeKind::Inside,
-            );
+            colour_sample(ui, *c, Vec2::new(64.0, 32.0));
         });
         for (i, label) in [tr!("adjust-red"), tr!("adjust-green"), tr!("adjust-blue")]
             .into_iter()
@@ -2704,6 +2793,10 @@ fn subtitle_rows(
 /// Its body is as tall as the longer list needs, standing on the panel's
 /// bottom edge; a click on the rest of the panel closes it.
 pub fn tracks_panel(ctx: &egui::Context, v: &mut View) {
+    if v.state.subtitle_style_open {
+        subtitle_style(ctx, v);
+        return;
+    }
     let Some(pb) = v.playback.as_deref() else {
         return;
     };
@@ -2744,17 +2837,12 @@ pub fn tracks_panel(ctx: &egui::Context, v: &mut View) {
         } else {
             0
         }) as f32;
-    let tall = 2.0 * TRACK_PAD + LIST_HEAD + LIST_GAP + 8.0 + rows * TRACK_ROW;
-    let body = egui::Rect::from_min_max(
-        egui::pos2(full.left(), (full.bottom() - tall).max(full.top())),
-        full.max,
-    );
-    widgets::slab(ctx, body, 24.0);
-    if ctx.input(|i| {
-        i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !body.contains(p))
-    }) {
-        v.state.tracks_open = false;
-    }
+    let body = picker_body(ctx, rows, &mut v.state.tracks_open);
+    let style_moved = subtitle_style_moved(&pb.settings, &v.settings.default_view);
+    let mut style_pressed = false;
+    // Beside Quality the subtitle list is too narrow for its title and both
+    // buttons' names: they show their icons, and say what they are in a tip.
+    let compact = quality_rows > 0;
     let actions = &mut *v.actions;
     let mut pressed = None;
     egui::CentralPanel::default()
@@ -2791,7 +2879,7 @@ pub fn tracks_panel(ctx: &egui::Context, v: &mut View) {
                 column(0.0),
                 tr!("tracks-audio"),
                 &pb.title,
-                |ui| timing_button(ui, pb, TrackKind::Audio, timing_open),
+                |ui| timing_button(ui, pb, TrackKind::Audio, timing_open, false),
                 |ui, fresh| {
                     if timing_open == Some(TrackKind::Audio) {
                         let title = audio_title.as_deref().unwrap_or_default();
@@ -2842,7 +2930,14 @@ pub fn tracks_panel(ctx: &egui::Context, v: &mut View) {
                 column(1.0),
                 tr!("settings-subtitles"),
                 &pb.title,
-                |ui| timing_button(ui, pb, TrackKind::Subtitles, timing_open),
+                |ui| {
+                    let timing = timing_button(ui, pb, TrackKind::Subtitles, timing_open, compact);
+                    let label = if compact { "" } else { tr!("tracks-style") };
+                    style_pressed = pill(ui, icons::PALETTE, label, style_moved, false)
+                        .tip(tr!("tracks-style-tip"))
+                        .clicked();
+                    timing
+                },
                 |ui, fresh| {
                     if timing_open == Some(TrackKind::Subtitles) {
                         let title = subtitle_title.as_deref().unwrap_or_default();
@@ -2929,6 +3024,261 @@ pub fn tracks_panel(ctx: &egui::Context, v: &mut View) {
     if let Some(kind) = pressed {
         v.state.timing_open = (timing_open != Some(kind)).then_some(kind);
     }
+    if style_pressed {
+        v.state.subtitle_style_open = true;
+        v.state.timing_open = None;
+    }
+}
+
+/// The picker's body, `rows` list rows tall, standing on the panel's bottom
+/// edge; a click on the rest of the panel closes the picker.
+fn picker_body(ctx: &egui::Context, rows: f32, open: &mut bool) -> egui::Rect {
+    let full = ctx.screen_rect() - widgets::SHADOW_ROOM;
+    let tall = 2.0 * TRACK_PAD + LIST_HEAD + LIST_GAP + 8.0 + rows * TRACK_ROW;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(full.left(), (full.bottom() - tall).max(full.top())),
+        full.max,
+    );
+    widgets::slab(ctx, body, 24.0);
+    if ctx.input(|i| {
+        i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !body.contains(p))
+    }) {
+        *open = false;
+    }
+    body
+}
+
+/// Whether the video playing shows its subtitles otherwise than Settings ›
+/// Sound and subtitles would.
+fn subtitle_style_moved(s: &ViewSettings, global: &ViewSettings) -> bool {
+    (s.subtitle_size, s.subtitle_height, s.subtitle_distance)
+        != (
+            global.subtitle_size,
+            global.subtitle_height,
+            global.subtitle_distance,
+        )
+        || s.subtitle_colour
+            .is_some_and(|c| c != global.subtitle_colour.unwrap_or(SUBTITLE_COLOUR))
+}
+
+/// Rows of the picker's body that [`subtitle_style`] needs.
+const STYLE_ROWS: f32 = 6.0;
+
+/// The subtitles' size, height, depth and colour for the video playing, in
+/// place of the picker's lists: kept with it by Save for this video, as its
+/// other adjustments are. Each goes back to Settings' value with its reset.
+fn subtitle_style(ctx: &egui::Context, v: &mut View) {
+    let Some(pb) = v.playback.as_deref_mut() else {
+        return;
+    };
+    let body = picker_body(ctx, STYLE_ROWS, &mut v.state.tracks_open);
+    let global = &v.settings.default_view;
+    let s = &mut pb.settings;
+    let before = *s;
+    let mut back = false;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            let inner = body.shrink(TRACK_PAD);
+            let mut ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            ui.spacing_mut().item_spacing.y = LIST_GAP;
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner.width(), LIST_HEAD),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_height(LIST_HEAD);
+                    widgets::section_label(ui, tr!("settings-subtitles"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        back = pill(ui, icons::PALETTE, tr!("tracks-style"), false, true).clicked();
+                    });
+                },
+            );
+            let top = ui.cursor().top();
+            let w = (inner.width() - TRACK_PAD) / 2.0;
+            let column = |i: f32| {
+                let x = inner.left() + i * (w + TRACK_PAD);
+                egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + w, inner.bottom()))
+            };
+            style_column(&mut ui, column(0.0), "subtitle-size", |ui| {
+                stacked_slider(
+                    ui,
+                    tr!("settings-subtitle-size"),
+                    &mut s.subtitle_size,
+                    0.5..=2.0,
+                    global.subtitle_size,
+                    "×",
+                    2,
+                );
+                stacked_slider(
+                    ui,
+                    tr!("settings-subtitle-height"),
+                    &mut s.subtitle_height,
+                    -40.0..=40.0,
+                    global.subtitle_height,
+                    "°",
+                    0,
+                );
+                stacked_slider(
+                    ui,
+                    tr!("settings-subtitle-depth"),
+                    &mut s.subtitle_distance,
+                    0.8..=10.0,
+                    global.subtitle_distance,
+                    " m",
+                    1,
+                );
+            });
+            style_column(&mut ui, column(1.0), "subtitle-colour", |ui| {
+                let follow = global.subtitle_colour.unwrap_or(SUBTITLE_COLOUR);
+                let shown = s.subtitle_colour.unwrap_or(follow);
+                let mut c = shown;
+                subtitle_colour_choice(ui, &mut c, follow, true);
+                // Picked the same as Settings', it follows Settings again.
+                if c != shown {
+                    s.subtitle_colour = (c != follow).then_some(c);
+                }
+            });
+        });
+    if back {
+        v.state.subtitle_style_open = false;
+    }
+    if *s != before {
+        pb.settings_dirty = true;
+    }
+}
+
+/// One of [`subtitle_style`]'s two columns in `rect`: a card, scrolling
+/// when what it holds is taller, its scroll kept under `name`.
+fn style_column(ui: &mut egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    widgets::card(&mut ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(name)
+            .auto_shrink([false, true])
+            .show_list(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(14, 6))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        add(ui);
+                    });
+            });
+    });
+}
+
+/// A slider for a narrow column: its title, then the slider with its value
+/// and reset to `default`.
+fn stacked_slider(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    suffix: &str,
+    decimals: usize,
+) {
+    ui.label(
+        RichText::new(title)
+            .font(theme::font(Weight::Medium, 16.0))
+            .color(theme::TEXT),
+    );
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 36.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            widgets::slider_control(ui, value, range, default, suffix, decimals);
+        },
+    );
+}
+
+/// The colours offered for text subtitles, one press each.
+fn subtitle_colours() -> [(&'static str, [f32; 3]); 4] {
+    [
+        (tr!("colour-white"), SUBTITLE_COLOUR),
+        (tr!("colour-yellow"), [1.0, 1.0, 0.0]),
+        (tr!("colour-green"), [0.0, 1.0, 0.0]),
+        (tr!("colour-cyan"), [0.0, 1.0, 1.0]),
+    ]
+}
+
+/// Text subtitles' colour `c`: the offered colours, then red, green and
+/// blue sliders that reset to `default`, stacked for a narrow column or as
+/// rows; styled and picture subtitles keep their own, as its note says.
+pub(super) fn subtitle_colour_choice(
+    ui: &mut egui::Ui,
+    c: &mut [f32; 3],
+    default: [f32; 3],
+    narrow: bool,
+) {
+    if !narrow {
+        colour_picker(
+            ui,
+            &subtitle_colours(),
+            c,
+            default,
+            Some(tr!("subtitle-colour-desc")),
+        );
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(tr!("adjust-chroma-colour"))
+                .font(theme::font(Weight::Medium, 16.0))
+                .color(theme::TEXT),
+        );
+        // Room is short beside Size, Height and Depth: what the colour
+        // applies to is in a tip.
+        ui.label(
+            RichText::new(icons::INFO)
+                .font(theme::icon(18.0))
+                .color(theme::TEXT_3),
+        )
+        .tip(tr!("subtitle-colour-desc"));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            colour_sample(ui, *c, Vec2::new(40.0, 22.0));
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+        for (label, choice) in subtitle_colours() {
+            let on = c.iter().zip(choice).all(|(a, b)| (a - b).abs() < 0.02);
+            if premium::swatch(ui, label, choice, on).clicked() {
+                *c = choice;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    for (i, label) in [tr!("adjust-red"), tr!("adjust-green"), tr!("adjust-blue")]
+        .into_iter()
+        .enumerate()
+    {
+        stacked_slider(ui, label, &mut c[i], 0.0..=1.0, default[i], "", 2);
+    }
+}
+
+/// A patch of colour `c`, edged: a dark colour would vanish into the card
+/// without one.
+fn colour_sample(ui: &mut egui::Ui, c: [f32; 3], size: Vec2) {
+    let [cr, cg, cb] = c.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    let radius = egui::CornerRadius::same(8);
+    p.rect_filled(rect, radius, Color32::from_rgb(cr, cg, cb));
+    p.rect_stroke(
+        rect,
+        radius,
+        (1.0, Color32::from_white_alpha(60)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The Timing button over a list: how far its track is moved, or why it
@@ -2938,6 +3288,7 @@ fn timing_button(
     pb: &crate::playback::Playback,
     kind: TrackKind,
     open: Option<TrackKind>,
+    compact: bool,
 ) -> bool {
     let why = match (pb.timing(kind), kind) {
         (Timing::Kept(_) | Timing::Download, _) => None,
@@ -2946,14 +3297,14 @@ fn timing_button(
         (Timing::Nothing, TrackKind::Subtitles) => Some(tr!("tracks-timing-off")),
     };
     let delay = pb.delay_ms(kind);
-    let label = if delay == 0 {
-        tr!("tracks-timing").to_string()
-    } else {
-        timing_text(delay)
+    let label = match (delay, compact) {
+        (0, true) => String::new(),
+        (0, false) => tr!("tracks-timing").to_string(),
+        _ => timing_text(delay),
     };
     let resp = ui
         .add_enabled_ui(why.is_none(), |ui| {
-            timing_pill(ui, &label, delay != 0, open == Some(kind))
+            pill(ui, icons::CLOCK, &label, delay != 0, open == Some(kind))
         })
         .inner;
     match why {
@@ -2961,14 +3312,22 @@ fn timing_button(
             resp.tip(why);
             false
         }
+        None if label.is_empty() => resp.tip(tr!("tracks-timing")).clicked(),
         None => resp.clicked(),
     }
 }
 
-fn timing_pill(ui: &mut egui::Ui, label: &str, moved: bool, open: bool) -> egui::Response {
+/// A button over one of the picker's lists, lit while what it opens shows
+/// or its track is `moved` from where it starts.
+fn pill(ui: &mut egui::Ui, icon: &str, label: &str, moved: bool, open: bool) -> egui::Response {
+    let text = if label.is_empty() {
+        icon.to_string()
+    } else {
+        format!("{icon} {label}")
+    };
     let g = widgets::one_line(
         ui.painter(),
-        format!("{} {label}", icons::CLOCK),
+        text,
         theme::font(Weight::SemiBold, 14.0),
         theme::TEXT,
         320.0,
@@ -3407,11 +3766,11 @@ fn haptics_tab(
     }
 }
 
-/// Subtitle cues, drawn large on a dark plate on a transparent panel. Text
-/// is set by `shaper` once the fonts have loaded, by egui (Latin, Greek and
-/// Cyrillic only) before. With `stereo`, the cues are a 3D video's pictures
-/// (see [`stereo_pictures`]). Pictures are widened by the video's
-/// `pixel_aspect`, as the video is.
+/// Subtitle cues, drawn large on a dark plate on a transparent panel, text
+/// in `colour`. Text is set by `shaper` once the fonts have loaded, by egui
+/// (Latin, Greek and Cyrillic only) before. With `stereo`, the cues are a
+/// 3D video's pictures (see [`stereo_pictures`]). Pictures are widened by
+/// the video's `pixel_aspect`, as the video is.
 pub fn subtitles(
     ctx: &egui::Context,
     cues: &[fp_media::subtitle::Cue],
@@ -3419,6 +3778,7 @@ pub fn subtitles(
     shaper: Option<&mut super::subtitle_text::SubtitleText>,
     stereo: Option<&crate::subtitles::StereoSubs>,
     pixel_aspect: f32,
+    colour: Color32,
 ) {
     if let Some(s) = stereo {
         stereo_pictures(ctx, cues, textures, s);
@@ -3472,21 +3832,22 @@ pub fn subtitles(
                 let (rect, _) = ui.allocate_exact_size(lines + pad * 2.0, Sense::hover());
                 ui.painter()
                     .rect_filled(rect, 12.0, Color32::from_black_alpha(150));
+                // The text is drawn white, so this tints it.
                 ui.painter().image(
                     tex.id(),
                     egui::Rect::from_center_size(rect.center(), lines),
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                    colour,
                 );
                 textures.push(tex);
                 return;
             }
             let font = egui::FontId::proportional(size);
-            let galley = ui.painter().layout(joined, font, Color32::WHITE, width);
+            let galley = ui.painter().layout(joined, font, colour, width);
             let (rect, _) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::hover());
             ui.painter()
                 .rect_filled(rect, 12.0, Color32::from_black_alpha(150));
-            ui.painter().galley(rect.min + pad, galley, Color32::WHITE);
+            ui.painter().galley(rect.min + pad, galley, colour);
         });
     });
 }
@@ -3550,6 +3911,24 @@ fn stereo_pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vr_tab_shows_only_for_3d_vr_videos() {
+        use fp_core::format::Projection as P;
+        let shown = |p, s| tabs_shown(VideoFormat::new(p, s), false).contains(&VR_TAB);
+        assert!(shown(P::EQUIRECT_180, StereoLayout::SideBySide));
+        assert!(shown(P::EQUIRECT_360, StereoLayout::TopBottom));
+        assert!(!shown(P::EQUIRECT_360, StereoLayout::Mono), "one picture");
+        assert!(!shown(P::Flat, StereoLayout::SideBySide), "a flat screen");
+        assert!(!shown(P::Flat, StereoLayout::Mono));
+    }
+
+    #[test]
+    fn hidden_tabs_keep_the_others_places() {
+        let flat = VideoFormat::new(Projection::Flat, StereoLayout::Mono);
+        assert_eq!(tabs_shown(flat, false), [0, 1, 3, 4, 5]);
+        assert_eq!(tabs_shown(flat, true), [0, 1, 3, 4, 5, HAPTICS_TAB]);
+    }
 
     #[test]
     fn the_end_time_follows_the_speed_and_not_a_looping_video() {

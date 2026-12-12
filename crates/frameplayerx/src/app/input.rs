@@ -9,24 +9,37 @@ impl App {
         &mut self,
         input: &FrameInput,
         over_ui: bool,
-        click_outside: bool,
+        (click_outside, grip_outside): (bool, Option<usize>),
         anchor: Mat4,
         buzz: &mut Vec<(usize, f32, i64)>,
     ) {
         let h = input.hands;
         let playing = self.playback.is_some();
         let anchor_rot = anchor.to_scale_rotation_translation().1;
+        let holding = [
+            self.panel_drag.as_ref().map(|d| d.hand),
+            self.screen_resize.as_ref().map(|r| r.hand),
+        ];
         let cmds = self.controls.update(
             &h,
             anchor_rot,
             Context {
                 over_ui,
                 click_outside,
+                grip_outside,
                 playing,
+                movable: self.screen_movable() && self.pointer.rays_shown,
+                holding: [0, 1].map(|i| holding.contains(&Some(i))),
                 dt: input.dt,
             },
             &self.settings.controls,
         );
+        // Taking hold of the screen buzzes as taking a panel does.
+        if let Some(hand) = grip_outside
+            && cmds.contains(&Cmd::MoveBegin)
+        {
+            buzz.push((hand, 0.3, 14));
+        }
         self.track_activity(&h, over_ui, !cmds.is_empty());
         for c in cmds {
             self.run_cmd(c, input, buzz);
@@ -374,7 +387,8 @@ impl App {
                         }
                     // A flat screen's size is its width.
                     } else if p.format.projection == Projection::Flat {
-                        let width = (p.settings.screen_width * (1.0 + d)).clamp(0.5, 30.0);
+                        let width = (p.settings.screen_width * (1.0 + d))
+                            .clamp(*SCREEN_WIDTH.start(), *SCREEN_WIDTH.end());
                         p.settings_dirty |= width != p.settings.screen_width;
                         p.settings.screen_width = width;
                     } else {
@@ -385,10 +399,21 @@ impl App {
                 }
             }
             Cmd::Height(d) => {
-                if let Some(p) = &mut self.playback {
-                    p.settings.height = (p.settings.height + d).clamp(-1.0, 1.0);
+                let movable = self.screen_movable();
+                // From where it shows, held up off the floor or not.
+                let lift = self.shown_floor_lift();
+                // A cinema's room stays put; a flat screen of its own goes up.
+                if let Some(p) = &mut self.playback
+                    && (movable || p.format.projection != Projection::Flat)
+                {
+                    let (height, most, lift) = if movable {
+                        (&mut p.settings.screen_height, SCREEN_HEIGHT_MAX, lift)
+                    } else {
+                        (&mut p.settings.height, 1.0, 0.0)
+                    };
+                    *height = (*height + lift + d).clamp(-most, most);
                     p.settings_dirty = true;
-                    let metres = format!("{:+.2}", p.settings.height);
+                    let metres = format!("{:+.2}", *height);
                     self.ui.toast(tr!("toast-height", metres = metres));
                 }
             }
@@ -410,6 +435,8 @@ impl App {
                     ) = (d.yaw, d.pitch, d.roll, d.zoom, d.height, d.forward);
                     if p.format.projection == Projection::Flat {
                         p.settings.screen_width = d.screen_width;
+                        p.settings.screen_distance = d.screen_distance;
+                        p.settings.screen_height = d.screen_height;
                         p.settings.cinema_row = None;
                     }
                     p.settings_dirty = true;
@@ -433,8 +460,45 @@ impl App {
                     p.settings_dirty |= p.format.projection != Projection::Flat;
                 }
             }
-            Cmd::DragEnd => self.drag_start = None,
+            Cmd::MoveBegin => {
+                // From where it shows, held up off the floor or not.
+                let lift = self.shown_floor_lift();
+                self.move_start = self
+                    .playback
+                    .as_ref()
+                    .map(|p| (p.settings.yaw, p.settings.screen_height + lift));
+            }
+            Cmd::MoveTo { yaw, from, to } => {
+                if let (Some(p), Some((y0, h0))) = (&mut self.playback, self.move_start) {
+                    p.settings.yaw = y0 + yaw;
+                    let up = crate::controls::rise(p.settings.screen_distance, from, to);
+                    p.settings.screen_height =
+                        (h0 + up).clamp(-SCREEN_HEIGHT_MAX, SCREEN_HEIGHT_MAX);
+                    p.settings_dirty = true;
+                }
+            }
+            Cmd::Push(stick) => {
+                if (self.drag_start.is_some() || self.move_start.is_some())
+                    && self.screen_movable()
+                    && let Some(p) = &mut self.playback
+                {
+                    let d = crate::controls::pushed(p.settings.screen_distance, stick, input.dt);
+                    p.settings.screen_distance = d.clamp(1.0, 20.0);
+                    p.settings_dirty = true;
+                }
+            }
+            Cmd::DragEnd => {
+                self.drag_start = None;
+                self.move_start = None;
+            }
             Cmd::Recenter => {
+                // Both grips: the first one in took a corner, and puts it
+                // back.
+                if let Some(r) = self.screen_resize.take()
+                    && let Some(p) = &mut self.playback
+                {
+                    p.settings.screen_width = r.from;
+                }
                 self.recenter();
                 buzz.push((0, 0.3, 20));
                 buzz.push((1, 0.3, 20));
@@ -664,6 +728,10 @@ mod tests {
             !app.floating_keyboard_wanted(),
             "a connected keyboard hides the floating one"
         );
+        // Show keyboard, in its place, brings it up anyway.
+        app.ui.keyboard_anyway = true;
+        assert!(app.floating_keyboard_wanted());
+        app.ui.keyboard_anyway = false;
         assert!(!app.settings.follow);
 
         // Pressing `F` (normally Screen follows you) types "f" instead of

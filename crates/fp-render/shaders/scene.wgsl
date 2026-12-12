@@ -93,6 +93,18 @@ struct Params {
     // Styled subtitles over a flat picture (`subtitles`): where, as shares of
     // each eye's upright picture, left, top, right and bottom; 0 for none.
     overlay: vec4<f32>,
+    // The aurora (`surround`): x 1 when it shows; y the floor's height,
+    // metres; z how bright it is, a share of lit; w how far the platform it
+    // makes reaches, metres, 0 with no floor
+    env: vec4<f32>,
+    // Where the floor is centred (x, z), and the cosine and sine of its turn
+    env_frame: vec4<f32>,
+    // Where the eyes look, a world direction (x, y, z); w 1 while foveated
+    // rendering (src/foveation.rs) shades blocks of pixels away from there
+    fovea: vec4<f32>,
+    // The angles from the gaze, radians, past which it shades 2x2 pixels
+    // (x), then 4x4 (y)
+    fovea_zones: vec4<f32>,
 };
 
 struct PushConstants {
@@ -105,6 +117,8 @@ struct PushConstants {
 @group(0) @binding(1) var samp: sampler;
 // Styled subtitles, premultiplied sRGB, past every pipeline's video planes.
 @group(0) @binding(14) var subtitles: texture_2d<f32>;
+// The aurora's panorama (src/sky.rs), past the subtitles.
+@group(0) @binding(15) var sky: texture_2d<f32>;
 var<immediate> pc: PushConstants;
 
 struct VsOut {
@@ -460,9 +474,18 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     let far = params.inv_view_proj[eye] * vec4<f32>(in.ndc, 1.0, 1.0);
     let origin = near.xyz / near.w;
     let world_dir = normalize(far.xyz / far.w - origin);
+    // The pixel's angle, taken while every pixel is on the same path, as
+    // derivatives need: across what is shaded as one, a block of pixels
+    // where foveated rendering coarsens it; and across one pixel, which
+    // doesn't jump where the blocks change size.
+    let pixel = max(length(dpdx(world_dir)), length(dpdy(world_dir)));
+    let one_pixel = max(
+        length(dpdx(world_dir)) / max(abs(dpdx(in.pos.x)), 1.0),
+        length(dpdy(world_dir)) / max(abs(dpdy(in.pos.y)), 1.0),
+    );
 
     if (params.screen.w < 0.5) {
-        return params.bg_color;
+        return surround(origin, world_dir, one_pixel, pixel);
     }
 
     var uv: vec2<f32>;
@@ -470,16 +493,13 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     // its edge on a flat screen.
     var cover = 1.0;
     if (params.mode.x == 0u) {
-        // The pixel's angle, taken while every pixel is on the same path, as
-        // derivatives need.
-        let pixel = max(length(dpdx(world_dir)), length(dpdy(world_dir)));
         let hit = flat_uv(origin, world_dir);
         uv = hit.xy;
         cover = clamp(hit.z / (pixel * EDGE_PIXELS), 0.0, 1.0);
         if (glow && uv.x == INVALID.x) {
             let s = flat_surface(origin, world_dir);
             if (s.z > 0.0) {
-                return glow_round(s.xy);
+                return glow_round(s.xy, surround(origin, world_dir, one_pixel, pixel));
             }
         }
     } else {
@@ -490,7 +510,7 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     if (uv.x < 0.0) {
-        return params.bg_color;
+        return surround(origin, world_dir, one_pixel, pixel);
     }
     let tuv = stored_uv(to_eye_rect(uv, eye));
     var rgb = sample_yuv(tuv);
@@ -540,13 +560,167 @@ fn shade(in: VsOut, comfort: bool, glow: bool) -> vec4<f32> {
     // The edge fades into what is round the picture: black in a cinema,
     // whose own screen must not show through, else the background or its
     // glow.
-    var around = params.bg_color;
+    var around = surround(origin, world_dir, one_pixel, pixel);
     if (params.display.y != 0u) {
         around = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else if (glow) {
-        around = glow_round(flat_surface(origin, world_dir).xy);
+        around = glow_round(flat_surface(origin, world_dir).xy, around);
     }
     return mix(around, out, cover);
+}
+
+// What is round a flat screen (and the menus) where nothing else is drawn:
+// the background colour, or the aurora (src/sky.rs) in a starry sky all
+// round. With a floor, you stand on a tiled platform at the play space's
+// floor, floating in that sky, which shows the eyes how far away the screen
+// is; past its edge the aurora goes on down below the horizon. `pixel` is
+// the angle one pixel spans, `block` the angle what is shaded as one spans
+// (see `shade`).
+fn surround(origin: vec3<f32>, world_dir: vec3<f32>, pixel: f32, block: f32) -> vec4<f32> {
+    if (params.env.x < 0.5) {
+        return params.bg_color;
+    }
+    let dir = normalize(env_turn(world_dir));
+    // Dimmed as a cinema's house lights while a video plays.
+    let light = params.env.z;
+    let shaded = pixel * fovea_block(world_dir);
+    var covered = 0.0;
+    var ground = vec3<f32>(0.0);
+    if (params.env.w > 0.0 && dir.y < 0.0) {
+        // The eye from the platform's middle, up from it.
+        let o = env_turn(origin - vec3<f32>(params.env_frame.x, params.env.y, params.env_frame.y));
+        let t = -o.y / dir.y;
+        let at = o + dir * t;
+        // How much of a pixel the platform covers: at its rim, which runs
+        // across the way you look, it blends into the sky over a pixel's
+        // span rather than stepping.
+        let rim = (params.env.w - length(at.xz)) / floor_footprint(dir, t, shaded);
+        covered = clamp(rim + 0.5, 0.0, 1.0);
+        if (covered >= 1.0) {
+            return vec4<f32>(floor_at(at, dir, t, shaded) * light, 1.0);
+        }
+        if (covered > 0.0) {
+            ground = floor_at(at, dir, t, shaded);
+        }
+    }
+    let sky = sky_at(dir) + stars(dir, pixel, max(block, shaded));
+    return vec4<f32>(mix(sky, ground, covered) * light, 1.0);
+}
+
+// Away from the gaze, foveated rendering shades blocks of pixels as one, and
+// detail finer than a block turns to squares that crawl as the head moves.
+// How many pixels a side to draw detail for along `world_dir`, rising
+// smoothly to each block size (1 round the gaze, then 2, then 4) over the
+// 5° before it begins, so detail changes nowhere at once.
+fn fovea_block(world_dir: vec3<f32>) -> f32 {
+    if (params.fovea.w < 0.5) {
+        return 1.0;
+    }
+    let a = acos(clamp(dot(normalize(world_dir), params.fovea.xyz), -1.0, 1.0));
+    let inner = params.fovea_zones.x;
+    let outer = params.fovea_zones.y;
+    let ramp = radians(5.0);
+    return 1.0 + smoothstep(inner - ramp, inner, a) + 2.0 * smoothstep(outer - ramp, outer, a);
+}
+
+// A world direction or offset in the surroundings' own frame: turned to
+// face where you faced at the last recenter.
+fn env_turn(v: vec3<f32>) -> vec3<f32> {
+    let c = params.env_frame.z;
+    let s = params.env_frame.w;
+    return vec3<f32>(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+}
+
+// The aurora's panorama seen along `dir`, a unit direction in the
+// surroundings' frame.
+fn sky_at(d: vec3<f32>) -> vec3<f32> {
+    let u = atan2(d.x, -d.z) / (2.0 * PI) + 0.5;
+    let v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+    return textureSampleLevel(sky, samp, vec2<f32>(u, v), 0.0).rgb;
+}
+
+fn sky_hash(p: vec3<i32>) -> u32 {
+    var h = (bitcast<u32>(p.x) * 1597334673u) ^ (bitcast<u32>(p.y) * 3812015801u)
+        ^ (bitcast<u32>(p.z) * 2798796415u);
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    return h ^ (h >> 13u);
+}
+
+// Below this, a cell of the sky's grid has no star: one in a hundred has.
+const STAR_CHANCE: f32 = 0.99;
+
+// Stars along `d` (a unit direction): at most one in each cell of a grid
+// through the sky, about two thirds of a degree across, drawn as a soft
+// dot at least a pixel or so wide (`pixel`, radians), so none flickers.
+// Where foveated rendering shades a block of pixels as one (`block`, the
+// angle a block spans), a star spreads its light over a block, dimmer as
+// it widens, rather than being hit or missed: each star gives the same
+// light wherever you look. The panorama is too coarse for points this fine.
+fn stars(d: vec3<f32>, pixel: f32, block: f32) -> vec3<f32> {
+    // None near the horizon, in the aurora's glow, and none sought there.
+    if (abs(d.y) < 0.1) {
+        return vec3<f32>(0.0);
+    }
+    let cells = 90.0;
+    let cell = floor(d * cells);
+    let h = sky_hash(vec3<i32>(cell));
+    let chance = f32(h & 0xffffu) / 65535.0;
+    if (chance < STAR_CHANCE) {
+        return vec3<f32>(0.0);
+    }
+    // Kept well inside its cell, so a star spread over a block isn't cut
+    // off at the cell's edge.
+    let jitter = vec3<f32>(f32((h >> 16u) & 0xffu), f32((h >> 24u) & 0xffu), f32((h >> 8u) & 0xffu))
+        / 255.0 - 0.5;
+    let star = normalize((cell + 0.5 + jitter * 0.4) / cells);
+    let off = length(d - star * dot(d, star));
+    let radius = max(pixel * 1.1, 0.0004);
+    let spread = max(radius, 0.75 * block);
+    // A few bright, many faint; fainter towards the horizon.
+    let bright = (chance - STAR_CHANCE) / (1.0 - STAR_CHANCE);
+    let level = (0.03 + 0.5 * bright * bright * bright) * smoothstep(0.1, 0.35, abs(d.y))
+        * (radius * radius) / (spread * spread);
+    return vec3<f32>(0.9, 0.95, 1.0) * level * exp(-(off * off) / (spread * spread));
+}
+
+// The platform at `p` (from its middle, in the surroundings' frame), seen
+// along `dir` from `t` metres: plain dark tiles with thin seams, evenly lit,
+// the aurora being far off. The seams fade where a pixel (as shaded, see
+// `fovea_blocks`) spans too much of them to show without shimmering.
+fn floor_at(p: vec3<f32>, dir: vec3<f32>, t: f32, pixel: f32) -> vec3<f32> {
+    // Metres of floor a pixel spans here: across the way you look, and
+    // further along it, stretched as the floor is seen more edge on.
+    let across = t * pixel;
+    let footprint = floor_footprint(dir, t, pixel);
+    // How far it spans along each way the seams are measured.
+    let level = length(dir.xz);
+    let heading = select(vec2<f32>(1.0, 0.0), dir.xz / level, level > 1e-4);
+    let spans = sqrt(heading * heading * footprint * footprint
+        + heading.yx * heading.yx * across * across);
+    let tile = 1.5;
+    let to_seam = (vec2<f32>(0.5) - abs(fract(p.xz / tile) - 0.5)) * tile;
+    // A seam drawn as much as it covers of each pixel: far off, where it
+    // is thinner than a pixel, it goes faint rather than flickering as the
+    // head moves.
+    let cover = line_cover(to_seam, 0.012, spans);
+    let seam = max(cover.x, cover.y);
+    let face = 0.09 * (1.0 - 0.75 * seam);
+    return face * vec3<f32>(0.06, 0.18, 0.24) + vec3<f32>(0.004, 0.005, 0.008);
+}
+
+// Metres of floor a pixel `pixel` radians across spans along the way you
+// look, `t` metres away along `dir`.
+fn floor_footprint(dir: vec3<f32>, t: f32, pixel: f32) -> f32 {
+    return t * pixel / max(clamp(-dir.y, 0.0, 1.0), 0.05);
+}
+
+// How much of a pixel `span` metres wide, its middle `d` metres from the
+// middle of a line `half` metres either side of it, the line covers; for
+// two lines at once.
+fn line_cover(d: vec2<f32>, half: f32, span: vec2<f32>) -> vec2<f32> {
+    let lo = max(d - span * 0.5, vec2<f32>(-half));
+    let hi = min(d + span * 0.5, vec2<f32>(half));
+    return max(hi - lo, vec2<f32>(0.0)) / max(span, vec2<f32>(1e-6));
 }
 
 // Styled subtitles laid over `c`, the linear colour at `uv` in the picture.
@@ -597,11 +771,11 @@ const GLOW_ZONES: u32 = 64u;
 // The deepest bar the black border search looks for, a share of the picture.
 const GLOW_BAR_MAX: f32 = 0.25;
 
-// The background at `uv`, off the flat screen on its surface: lit by the
-// picture's edge colours where the edge is nearest, mixing with its
+// The background `bg` at `uv`, off the flat screen on its surface: lit by
+// the picture's edge colours where the edge is nearest, mixing with its
 // neighbours' further out as the light spreads, and fading out over
 // params.glow.y metres.
-fn glow_round(uv: vec2<f32>) -> vec4<f32> {
+fn glow_round(uv: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
     let edge = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let off = length((uv - edge) * params.screen.xy);
     let reach = max(params.glow.y, 1e-4);
@@ -624,7 +798,6 @@ fn glow_round(uv: vec2<f32>) -> vec4<f32> {
     let out = clamp(off / reach, 0.0, 1.0) * 2.0;
     let level = u32(min(floor(out), 1.0));
     let light = mix(glow_line(level, pos), glow_line(level + 1u, pos), out - f32(level));
-    let bg = params.bg_color;
     return vec4<f32>(min(bg.rgb + light * (params.glow.x * fade), vec3<f32>(bg.a)), bg.a);
 }
 

@@ -753,6 +753,9 @@ impl App {
                     }
                 }
                 SourcePage::Catalog(j) => {
+                    if let Some(b) = j.folder_mut() {
+                        remove_from_browse(b, &keys, &mut self.thumbs);
+                    }
                     let id = catalog_item_id.as_deref().filter(|_| own_source);
                     for thumb in j.remove_item(id, &keys) {
                         self.thumbs.forget(&thumb);
@@ -818,14 +821,18 @@ impl App {
             return;
         }
         self.ui.opening = None;
+        let retried = self.hardware_retry_open.take() == Some(seq);
         match r {
             // Its source was locked while it opened.
             Ok(o) if self.locked_source_of(&o.playback.request).is_some() => {
                 o.playback.close(&self.services.library);
             }
             Ok(o) => {
+                if retried && o.playback.player.stats().hardware {
+                    self.ui.toast(tr!("toast-decoder-started"));
+                }
                 if let Some(old) = self.playback.take() {
-                    old.close(&self.services.library);
+                    self.close_video(old);
                 }
                 if let Some(h) = self.services.haptics() {
                     h.load(o.scripts);
@@ -846,7 +853,9 @@ impl App {
                     .folder_play_all
                     .as_ref()
                     .is_some_and(|scan| scan.state.status().is_some());
-                self.ui_visible = true;
+                if !self.open_hidden {
+                    self.ui_visible = true;
+                }
                 self.last_activity = Instant::now();
                 self.sub_key.clear();
                 self.ui.invalidate();
@@ -1059,6 +1068,17 @@ impl App {
         self.open_request(req);
     }
 
+    /// Opens the video playing again from where it is, to try the hardware
+    /// decoder once more after it failed to start; says so if it now plays
+    /// in hardware.
+    pub(super) fn retry_hardware_decoder(&mut self) {
+        let before = self.open_seq;
+        self.reopen();
+        if self.open_seq != before {
+            self.hardware_retry_open = Some(self.open_seq);
+        }
+    }
+
     /// Opens the video playing again from where it is, as `quality`.
     pub(super) fn play_quality(&mut self, quality: playback::Quality) {
         let Some(p) = &self.playback else {
@@ -1163,12 +1183,17 @@ impl App {
         }
         self.close_subtitle_search();
         self.reopen_tracks = false;
+        self.hardware_retry_open = None;
+        // A second Next while the first video still opens keeps the controls
+        // hidden too.
+        self.open_hidden = !self.ui_visible
+            && (self.playback.is_some() || (self.open_hidden && self.ui.opening.is_some()));
         // Close the current video first: it holds a hardware decoder session,
         // and with Steam holding others the new video could not get one, fell
         // back to software and stuttered ("Hardware decoder busy"). It
         // closes on a thread of its own; the open job waits for it.
         if let Some(p) = self.playback.take() {
-            p.close(&self.services.library);
+            self.close_video(p);
             if let Some(h) = self.services.haptics() {
                 h.clear();
             }

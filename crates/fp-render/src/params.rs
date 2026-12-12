@@ -67,6 +67,18 @@ pub(crate) struct SceneParams {
     /// ([`crate::Renderer::set_subtitle_overlay`]): where, as shares of each
     /// eye's upright picture, left, top, right and bottom; all 0 for none.
     pub overlay: Vec4,
+    /// The aurora round a flat screen: x 1 when it shows; y the floor's
+    /// height, metres; z how bright it is, a share of lit; w how far the
+    /// platform it makes reaches, metres, 0 with no floor.
+    pub env: Vec4,
+    /// Where the floor is centred (x, z) and the cosine and sine of its turn.
+    pub env_frame: Vec4,
+    /// Where the eyes look, a world direction (x, y, z), with w 1 while
+    /// foveated rendering shades blocks of pixels away from there.
+    pub fovea: Vec4,
+    /// The angles from the gaze, radians, past which it shades 2x2 pixels
+    /// (x), then 4x4 (y).
+    pub fovea_zones: Vec4,
 }
 
 /// Sets `p` up for a Q10C picture of `height` rows sampled where it lies
@@ -122,6 +134,42 @@ pub struct VideoParams {
     /// Width of a video pixel relative to its height: anamorphic video is
     /// shown this much wider than it is stored.
     pub pixel_aspect: f32,
+    /// The aurora round a flat screen (or the menus) in place of the plain
+    /// background, on an opaque background only.
+    pub aurora: Option<Aurora>,
+}
+
+/// The aurora round a flat screen: a night sky over a dark floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aurora {
+    /// The floor's height in the world, metres, where the play space has
+    /// one; else no floor.
+    pub floor: Option<f32>,
+    /// Where the floor is centred, and which way its tiles run (a turn
+    /// about the vertical): where you stood and faced at the last recenter.
+    pub centre: Vec3,
+    pub turn: Quat,
+    /// As a cinema's ([`CinemaParams::lights`]): fully dimmed (0) to fully
+    /// lit (1).
+    pub lights: f32,
+    /// As a cinema's ([`CinemaParams::lights_down`]): how much of its
+    /// dimmed light stays on with the lights down, all (1) to none (0).
+    pub lights_down: f32,
+}
+
+/// How far the platform you stand on reaches round its middle, metres:
+/// past its edge, the aurora goes on down below the horizon.
+const PLATFORM_RADIUS: f32 = 25.0;
+/// How bright the aurora, its stars and its floor stay with the lights
+/// down, as a share of lit, before [`Aurora::lights_down`].
+const AURORA_DIMMED: f32 = 0.2;
+
+impl Aurora {
+    /// How bright it shows, as a share of fully lit.
+    fn brightness(&self) -> f32 {
+        let down = AURORA_DIMMED * self.lights_down.clamp(0.0, 1.0);
+        down + (1.0 - down) * self.lights.clamp(0.0, 1.0)
+    }
 }
 
 impl Default for VideoParams {
@@ -135,6 +183,7 @@ impl Default for VideoParams {
             anchor: Quat::IDENTITY,
             rotation: 0,
             pixel_aspect: 1.0,
+            aurora: None,
         }
     }
 }
@@ -458,6 +507,11 @@ pub(crate) fn build(
         ),
         None => (0.0, 0.0),
     };
+    // Round a flat screen or the menus only, never in a cinema or where the
+    // background lets your room through.
+    let aurora = video
+        .aurora
+        .filter(|_| kind == 0 && cinema.is_none() && video.background[3] >= 1.0);
     SceneParams {
         inv_view_proj,
         correction,
@@ -511,6 +565,24 @@ pub(crate) fn build(
         glow_colours: [[0; 4]; crate::glow::COLOURS / 4],
         crop: crop.extend(0.0).extend(0.0),
         overlay: Vec4::ZERO,
+        env: match aurora {
+            Some(a) => Vec4::new(
+                1.0,
+                a.floor.unwrap_or(0.0),
+                a.brightness(),
+                a.floor.map_or(0.0, |_| PLATFORM_RADIUS),
+            ),
+            None => Vec4::ZERO,
+        },
+        env_frame: aurora.map_or(Vec4::ZERO, |a| {
+            // The cosine and sine of the turn about the vertical that faces
+            // `ahead`, level.
+            let ahead = a.turn * Vec3::NEG_Z;
+            let level = Vec2::new(ahead.x, ahead.z).normalize_or(Vec2::NEG_Y);
+            Vec4::new(a.centre.x, a.centre.z, -level.y, -level.x)
+        }),
+        fovea: Vec4::ZERO,
+        fovea_zones: Vec4::ZERO,
     }
 }
 
@@ -532,6 +604,22 @@ mod tests {
     /// on a 0.3 m rake.
     const CENTRE: Vec3 = Vec3::new(0.0, 1.2, -6.5);
     const SEATS: [[f32; 3]; 3] = [[0.0, -0.3, -2.5], [0.0, 0.0, 0.0], [0.0, 0.3, 2.5]];
+
+    #[test]
+    fn the_aurora_dims_as_a_cinemas_house_lights() {
+        let aurora = |lights, lights_down| Aurora {
+            floor: Some(0.0),
+            centre: Vec3::ZERO,
+            turn: Quat::IDENTITY,
+            lights,
+            lights_down,
+        };
+        assert_eq!(aurora(1.0, 0.0).brightness(), 1.0);
+        assert!((aurora(0.0, 1.0).brightness() - AURORA_DIMMED).abs() < 1e-6);
+        assert_eq!(aurora(0.0, 0.0).brightness(), 0.0);
+        let halfway = aurora(0.5, 1.0).brightness();
+        assert!(halfway > AURORA_DIMMED && halfway < 1.0, "{halfway}");
+    }
 
     #[test]
     fn the_picture_fills_the_cinema_screen_one_way() {

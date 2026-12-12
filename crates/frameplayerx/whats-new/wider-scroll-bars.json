@@ -1,0 +1,9 @@
+{
+  "kind": "fix",
+  "en": "Scroll bars are easier to grab with the laser: they're three times wider when you point at them, nothing sits underneath them, and letting go no longer sends the list back the other way.",
+  "de": "Bildlaufleisten lassen sich mit dem Laser leichter greifen: Sie sind dreimal so breit, wenn Sie darauf zeigen, nichts liegt mehr darunter, und beim Loslassen springt die Liste nicht mehr in die andere Richtung zurück.",
+  "es": "Las barras de desplazamiento son más fáciles de agarrar con el láser: son tres veces más anchas cuando las señalas, ya no hay nada debajo de ellas y, al soltarlas, la lista ya no vuelve hacia el otro lado.",
+  "fr": "Les barres de défilement sont plus faciles à saisir avec le laser : elles sont trois fois plus larges quand vous les pointez, plus rien ne se trouve dessous, et les relâcher ne renvoie plus la liste dans l’autre sens.",
+  "ja": "スクロールバーをレーザーでつかみやすくなりました。指すと以前の3倍の幅になり、下に重なる項目もなくなりました。また、離したときにリストが逆方向に戻らなくなりました。",
+  "zh-CN": "滚动条更容易用激光抓取：指向它时宽度变为原来的三倍，下方不再有其他内容，松开时列表也不会再朝反方向滑回。"
+}

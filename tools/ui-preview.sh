@@ -512,6 +512,9 @@ frames 8
 panel tracks tracks
 panel bar player-bar-tracks
 sbs player-tracks-scene
+subtitle-style
+frames 8
+panel tracks tracks-subtitle-style
 point tracks 0.5 0.02
 click
 frames 4

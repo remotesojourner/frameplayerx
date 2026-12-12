@@ -40,6 +40,8 @@ impl XrContext {
         e.ext_eye_gaze_interaction = avail.ext_eye_gaze_interaction;
         e.ext_hand_interaction = avail.ext_hand_interaction;
         e.ext_hand_tracking = avail.ext_hand_tracking;
+        e.ext_hand_tracking_data_source =
+            avail.ext_hand_tracking && avail.ext_hand_tracking_data_source;
         e.khr_composition_layer_cylinder = avail.khr_composition_layer_cylinder;
         e.khr_composition_layer_equirect2 = avail.khr_composition_layer_equirect2;
         e.khr_visibility_mask = avail.khr_visibility_mask;

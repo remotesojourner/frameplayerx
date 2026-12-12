@@ -165,6 +165,13 @@ impl CatalogVersion {
 }
 
 impl CatalogItem {
+    /// Jellyfin's and Emby's Folders library, when the server shows one:
+    /// the libraries' folders as they are on disk, browsed a folder at a
+    /// time rather than listed by kind.
+    pub fn is_folder_view(&self) -> bool {
+        self.kind == CatalogKind::Library && self.collection_type.as_deref() == Some("folders")
+    }
+
     /// Fraction watched when partly watched.
     pub fn progress(&self) -> Option<f32> {
         let d = self.runtime.filter(|d| *d > 0.0)?;

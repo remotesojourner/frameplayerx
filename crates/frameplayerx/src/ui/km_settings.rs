@@ -75,7 +75,7 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
             (tr!("settings-km-left-click"), tr!("settings-trigger-desc")),
             (
                 tr!("settings-km-left-drag"),
-                tr!("settings-grip-trigger-desc"),
+                tr!("settings-km-left-drag-desc"),
             ),
             (
                 tr!("settings-km-alt-drag"),

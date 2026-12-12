@@ -130,6 +130,10 @@ pub struct SessionHolders {
     /// Steam holds the encoder to record or stream, and the stream would fit
     /// without it.
     pub recording_blocks: bool,
+    /// The hardware decoder failed to start with no other program on its
+    /// driver, so it wasn't busy: it refused the session, as it can for a
+    /// while after its firmware crashed. Opening the video again can work.
+    pub nobody_else: bool,
 }
 
 /// Turns a negative FFmpeg return code into an [`Error`].

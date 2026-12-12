@@ -48,6 +48,11 @@ pub enum SubtitleMode {
 /// Settings › Interface size: the sizes offered.
 pub const UI_SCALES: std::ops::RangeInclusive<f32> = 0.8..=1.5;
 
+/// How far a flat screen can be raised or lowered, metres.
+pub const SCREEN_HEIGHT_MAX: f32 = 3.0;
+/// How wide (its longer side) a flat screen can be, metres.
+pub const SCREEN_WIDTH: std::ops::RangeInclusive<f32> = 0.5..=30.0;
+
 /// Settings › Image cache: the sizes offered, in MB.
 pub const IMAGE_CACHE_SIZES: [u32; 5] = [100, 250, 500, 1000, 2000];
 
@@ -93,10 +98,11 @@ impl ScreenGlow {
     }
 }
 
-/// Settings › Video position's house lights in a cinema: how much of the
-/// room's dimmed light stays on while a video plays (all of it at 1, none at
-/// 0, the step lights and exit signs too), and how long in seconds they take
-/// to go down when it starts ([`HOUSE_LIGHTS_DIM_SECS`]).
+/// Settings › Video position's house lights round the aurora and in a
+/// cinema: how much of the dimmed light stays on while a video plays (all of
+/// it at 1, none at 0, the stars, step lights and exit signs too), and how
+/// long in seconds they take to go down when it starts
+/// ([`HOUSE_LIGHTS_DIM_SECS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HouseLights {
@@ -234,6 +240,44 @@ pub struct Settings {
     pub(crate) queue_all_off: std::collections::BTreeSet<String>,
 }
 
+/// How far the control bar, the Adjust panel beside it and the performance
+/// overlay sit lower than they first did, degrees. The bar starts turned down
+/// round you, from 17° to 31° below a flat screen's middle (or where you
+/// face, during a 180°/360° video), as if moved there, its top edge clearing
+/// a default screen's bottom edge, 23° down; the Adjust panel, placed from
+/// the bar, goes along. The overlay goes straight down, upright (see
+/// [`straight_down`]). Their offsets are from there.
+pub const BAR_DOWN_DEG: f32 = 14.0;
+/// How far the performance overlay sits: far enough to be beside the
+/// picture rather than fill the view, and just nearer than the library
+/// panel, so it shows over that.
+pub const PERF_DISTANCE: f32 = 1.45;
+/// How far right of the control bar's middle the Adjust panel starts,
+/// degrees.
+pub const ADJUST_BESIDE_DEG: f32 = 52.0;
+
+/// Metres something `distance` metres away goes straight down to sit
+/// [`BAR_DOWN_DEG`] lower.
+pub fn straight_down(distance: f32) -> f32 {
+    distance * BAR_DOWN_DEG.to_radians().tan()
+}
+
+/// An Adjust panel moved to `[yaw, pitch]` beside a control bar that wasn't:
+/// the same place, now that the bar it is placed from starts
+/// [`BAR_DOWN_DEG`] lower.
+fn beside_lower_bar([yaw, pitch]: [f32; 2]) -> [f32; 2] {
+    use glam::{Quat, Vec3};
+    let beside = -ADJUST_BESIDE_DEG;
+    let at = Quat::from_rotation_x(BAR_DOWN_DEG.to_radians())
+        * Quat::from_rotation_y((beside + yaw).to_radians())
+        * Quat::from_rotation_x(pitch.to_radians())
+        * Vec3::NEG_Z;
+    [
+        (-at.x).atan2(-at.z).to_degrees() - beside,
+        at.y.clamp(-1.0, 1.0).asin().to_degrees(),
+    ]
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelOffsets {
@@ -245,6 +289,14 @@ pub struct PanelOffsets {
     pub bar: [f32; 2],
     /// The performance overlay, from where it starts.
     pub perf: [f32; 2],
+    /// How much further each panel is than where it starts, as a share of
+    /// that distance (closer when negative): the library, the adjust panel,
+    /// the control bar and the overlay, in that order.
+    pub further: [f32; 4],
+    /// How far each panel was moved straight up (down when negative),
+    /// metres at its usual distance, in the same order: it keeps the angle
+    /// pushed back or pulled in.
+    pub raised: [f32; 4],
 }
 
 /// The fisheye presets to start with: a plain 180° lens, the Canon RF 5.2 mm,
@@ -395,7 +447,7 @@ impl Settings {
     /// What surrounds flat videos that follow Settings › Video position.
     pub fn environment(&self) -> BackgroundEnvironment {
         match self.default_view.environment {
-            BackgroundEnvironment::UseGlobal => BackgroundEnvironment::Colour,
+            BackgroundEnvironment::UseGlobal => BackgroundEnvironment::Aurora,
             environment => environment,
         }
     }
@@ -460,8 +512,8 @@ impl Settings {
     }
 
     /// Adjustments for a video that has none saved: the defaults, following
-    /// the global chroma key, comfort focus, background, cinema seat and
-    /// screen glow.
+    /// the global chroma key, comfort focus, background, cinema seat, screen
+    /// glow and subtitle colour.
     pub fn new_video_view(&self) -> ViewSettings {
         ViewSettings {
             key_own: Some(false),
@@ -469,6 +521,7 @@ impl Settings {
             environment: BackgroundEnvironment::UseGlobal,
             cinema_row: None,
             cinema_curvature: None,
+            subtitle_colour: None,
             screen_glow: None,
             glow_brightness: None,
             glow_spread: None,
@@ -517,15 +570,34 @@ impl Settings {
                         s.default_view.set_key(&ViewSettings::default());
                         s.default_view.key_own = Some(false);
                     }
+                    let saved = serde_json::from_str::<serde_json::Value>(&text).ok();
+                    let saved_without = |at: &str, field: &str| {
+                        saved.as_ref().is_some_and(|v| v[at].get(field).is_none())
+                    };
                     // Saved before height existed: the right grip's up / down
                     // was free then, so it gets the new default.
-                    let before_height = serde_json::from_str::<serde_json::Value>(&text)
-                        .ok()
-                        .is_some_and(|v| v["default_view"].get("height").is_none());
-                    if before_height
+                    if saved_without("default_view", "height")
                         && s.controls.right.grip_y == crate::bindings::AxisAction::Nothing
                     {
                         s.controls.right.grip_y = crate::bindings::AxisAction::Height;
+                    }
+                    // Saved before the control bar, the Adjust panel and the
+                    // overlay started lower (and panels could be raised): one
+                    // that was moved stays where it was put; one never moved
+                    // takes the new place.
+                    if saved_without("panel_offsets", "raised") {
+                        let o = &mut s.panel_offsets;
+                        let moved = |turn: [f32; 2]| turn != [0.0; 2];
+                        if moved(o.bar) {
+                            // The adjust panel rides on it, and stays put
+                            // with it.
+                            o.bar[1] += BAR_DOWN_DEG;
+                        } else if moved(o.adjust) {
+                            o.adjust = beside_lower_bar(o.adjust);
+                        }
+                        if moved(o.perf) {
+                            o.raised[3] += straight_down(PERF_DISTANCE);
+                        }
                     }
                     s
                 }
@@ -640,6 +712,51 @@ mod tests {
     }
 
     #[test]
+    fn moved_controls_stay_put_when_they_start_lower() {
+        let dir = std::env::temp_dir().join(format!("fp-bar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let load = |json: &str| {
+            std::fs::write(&path, json).unwrap();
+            Settings::load(&path).panel_offsets
+        };
+        // Moved 16° down under the old place: 2° down from the new one, and
+        // an adjust panel moved beside it, riding on it, stays put with it.
+        let o = load(r#"{"panel_offsets": {"bar": [-0.8, -16.0], "adjust": [3.0, 1.0]}}"#);
+        assert_eq!(
+            (o.bar, o.adjust, o.raised),
+            ([-0.8, -2.0], [3.0, 1.0], [0.0; 4])
+        );
+        // An Adjust panel moved beside a bar that wasn't is seen from the
+        // lower bar now, from where it is; a moved overlay goes back up as far
+        // as the overlay went down.
+        let o = load(r#"{"panel_offsets": {"adjust": [3.0, 1.0], "perf": [0.0, -4.0]}}"#);
+        assert_eq!((o.bar, o.perf), ([0.0; 2], [0.0, -4.0]));
+        assert_eq!(o.raised, [0.0, 0.0, 0.0, straight_down(PERF_DISTANCE)]);
+        let seen = |down: f32, [yaw, pitch]: [f32; 2]| {
+            use glam::{Quat, Vec3};
+            Quat::from_rotation_x(-down.to_radians())
+                * Quat::from_rotation_y((yaw - ADJUST_BESIDE_DEG).to_radians())
+                * Quat::from_rotation_x(pitch.to_radians())
+                * Vec3::NEG_Z
+        };
+        let (was, now) = (seen(0.0, [3.0, 1.0]), seen(BAR_DOWN_DEG, o.adjust));
+        assert!(was.abs_diff_eq(now, 1e-5), "{was} {now}");
+        // Never moved: the new places.
+        let o = load(r#"{"panel_offsets": {"bar": [0.0, 0.0]}}"#);
+        assert_eq!(o, PanelOffsets::default());
+        assert_eq!(load("{}"), PanelOffsets::default());
+        // Saved since: as they are.
+        let since = r#"{"panel_offsets": {"bar": [0.0, -5.0], "perf": [0.0, -4.0], "raised": [0, 0, 0, 0]}}"#;
+        let o = load(since);
+        assert_eq!(
+            (o.bar, o.perf, o.raised),
+            ([0.0, -5.0], [0.0, -4.0], [0.0; 4])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn house_lights_load_within_their_sliders() {
         let dir = std::env::temp_dir().join(format!("fp-lights-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -686,7 +803,13 @@ mod tests {
         assert_eq!(p.seek_step, 10.0);
         assert!(!p.haptics_enabled, "haptics stay off until turned on");
         assert!(!p.hands_free, "and hands-free navigation");
-        assert_eq!(p.environment(), BackgroundEnvironment::Colour);
+        assert_eq!(p.environment(), BackgroundEnvironment::Aurora);
+        // One chosen stays chosen.
+        std::fs::write(&path, r#"{"default_view": {"environment": "colour"}}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path).environment(),
+            BackgroundEnvironment::Colour
+        );
         let mut cinema = Settings::default();
         assert_eq!(cinema.cinema_row(), DEFAULT_CINEMA_ROW);
         cinema.set_environment(BackgroundEnvironment::Classic);
@@ -701,6 +824,18 @@ mod tests {
         assert_eq!(view.environment, BackgroundEnvironment::UseGlobal);
         assert_eq!(view.cinema_row, None, "a new video follows the global row");
         assert_eq!(view.cinema_curvature, None, "and the global curve");
+        let yellow = Settings {
+            default_view: ViewSettings {
+                subtitle_colour: Some([1.0, 1.0, 0.0]),
+                ..ViewSettings::default()
+            },
+            ..Settings::default()
+        };
+        assert_eq!(
+            yellow.new_video_view().subtitle_colour,
+            None,
+            "and the subtitle colour"
+        );
         assert_eq!(p.default_format, fp_core::format::VideoFormat::FALLBACK);
         assert_eq!(p.fisheye_presets, FISHEYE_PRESETS);
         assert_eq!(p.fisheye_start, FISHEYE_START);

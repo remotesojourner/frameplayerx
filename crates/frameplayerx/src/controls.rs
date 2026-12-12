@@ -13,20 +13,23 @@
 //! | Y / D-pad up | Next video | Show or hide the controls |
 //! | Menu / View | Library | Recenter |
 //! | Bumper | Forward 1 minute | Back 1 minute |
-//! | Grip + thumbstick | Up / down raises or lowers you | Left / right turns the picture, up / down zooms |
+//! | Grip + thumbstick | Up / down raises or lowers you, or a flat screen | Left / right turns the picture, up / down zooms |
 //! | Grip + X / Y | Previous / next chapter | As without the grip |
 //! | Grip + A | Bookmark | As without the grip |
 //! | Grip + thumbstick press | Subtitles on / off | As without the grip |
 //!
 //! With a hand's grip held, a button runs its grip action, or its own when
-//! it has none. Fixed: the trigger clicks (on empty space it shows or hides the
-//! controls), grip + trigger drags the picture, both grips recenter, and a
-//! thumbstick pointed at a list pages it left / right (at a slider, steps
-//! it).
+//! it has none. Fixed: the trigger clicks (on empty space it shows or hides
+//! the controls), a grip takes hold of a panel, or of a flat screen while
+//! the controls show, and moves it straight round you and up or down, grip
+//! and trigger tilt it as it goes (or swing any picture round you), the
+//! thumbstick of a hand holding something pushes it away or pulls it in,
+//! both grips recenter, and a thumbstick pointed at a list pages it left /
+//! right (at a slider, steps it).
 
 use crate::bindings::{Axis, AxisAction, Bindings, Button, ButtonAction};
 use fp_xr::Hand;
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec2, Vec3};
 
 /// What the bindings asked for this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,7 +67,21 @@ pub enum Cmd {
         yaw: f32,
         pitch: f32,
     },
+    /// The grip took hold of a flat screen: it moves round you and up or
+    /// down, staying upright.
+    MoveBegin,
+    /// Degrees the pointer turned since the move began (left-positive), and
+    /// how high it pointed then and now (degrees, up-positive).
+    MoveTo {
+        yaw: f32,
+        from: f32,
+        to: f32,
+    },
+    /// Ends a drag or a move.
     DragEnd,
+    /// The thumbstick of the hand dragging the picture, forward (positive)
+    /// or back: push it away or pull it closer (see [`pushed`]).
+    Push(f32),
     Recenter,
     ToggleUi,
     ToggleAdjust,
@@ -80,8 +97,15 @@ pub struct Context {
     pub over_ui: bool,
     /// The active hand pulled the trigger while pointing at nothing.
     pub click_outside: bool,
+    /// The hand that squeezed its grip this frame while pointing at nothing.
+    pub grip_outside: Option<usize>,
     /// A video is open.
     pub playing: bool,
+    /// The video is on a flat screen of its own, not in a cinema, with the
+    /// laser showing: a grip takes hold of it, as of a panel.
+    pub movable: bool,
+    /// Each hand holds a panel by its grip.
+    pub holding: [bool; 2],
     pub dt: f32,
 }
 
@@ -100,11 +124,127 @@ const STICK_RELEASE: f32 = 0.35;
 const STICK_HOLD: f32 = 0.5;
 pub(crate) const REPEAT_DELAY: f32 = 0.5;
 pub(crate) const REPEAT_EVERY: f32 = 0.35;
+/// A grip held above this share of [`GRIP`] still holds what it took.
+pub(crate) const GRIP_HOLD: f32 = 0.6;
+/// Thumbstick deflection before pushing or pulling what a hand holds starts.
+pub(crate) const PUSH_DEADZONE: f32 = 0.2;
+/// A full push sends what you hold this many times further each second; a
+/// full pull brings it as much nearer, the same near or far.
+const PUSH_PER_SECOND: f32 = 2.0;
+
+/// `distance` after a thumbstick held at `stick` (forward positive) for `dt`
+/// seconds pushes it away, or pulls it in.
+pub(crate) fn pushed(distance: f32, stick: f32, dt: f32) -> f32 {
+    if stick.abs() < PUSH_DEADZONE {
+        return distance;
+    }
+    distance * PUSH_PER_SECOND.powf(stick * dt)
+}
+
+/// Grip and trigger tilt what they hold (see [`TRIGGER`]); once tilting, a
+/// trigger eased to half that still does.
+pub(crate) fn tilting(was: bool, trigger: f32) -> bool {
+    trigger > if was { TRIGGER * 0.5 } else { TRIGGER }
+}
+
+/// Metres to raise something `distance` metres away (along its face's
+/// normal) so the spot the pointer took, `from` degrees above that normal,
+/// follows it to `to` degrees.
+pub(crate) fn rise(distance: f32, from: f32, to: f32) -> f32 {
+    let tan = |deg: f32| deg.clamp(-80.0, 80.0).to_radians().tan();
+    distance * (tan(to) - tan(from))
+}
+
+/// How hand shake is eased out of dragging the picture or a panel, as
+/// toolkits do for things moved from afar: a One Euro filter (Casiez,
+/// Roussel and Vogel, 2012), smoothing hard while the pointer creeps and
+/// hardly at all while it sweeps. Its cut-off (Hz) at rest, and how much
+/// that rises (Hz) for each degree a second the pointer turns: at 20° a
+/// second it is 4 Hz, about 40 ms behind.
+const STEADY_HZ: f32 = 1.0;
+const STEADY_RISE: f32 = 0.15;
+/// The pointer's velocity is eased too (Hz), before its speed sets the
+/// cut-off.
+const STEADY_SPEED_HZ: f32 = 1.0;
+/// A trigger or grip this far below its recent highest is being let go: the
+/// jolt of letting go no longer moves what it held. The highest falls this
+/// much a second, so a hold that slowly eases off doesn't count.
+const LET_GO_DROP: f32 = 0.15;
+const PEAK_FALL: f32 = 1.5;
+
+/// See [`STEADY_HZ`]. Where what the ray drags is taken, on top of the ray's
+/// own steadying ([`crate::stabilize`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Steady {
+    /// How far the pointer has turned since the drag began (yaw, pitch),
+    /// degrees, yaw unwrapped.
+    turn: Vec2,
+    /// Where what it drags is taken: `turn` eased.
+    at: Vec2,
+    /// How fast `turn` changes, eased, degrees a second: shake back and
+    /// forth averages out of it.
+    velocity: Vec2,
+    /// The holding trigger's or grip's highest of late (see
+    /// [`LET_GO_DROP`]).
+    peak: f32,
+}
+
+impl Steady {
+    /// A drag held by a trigger or grip at `hold`.
+    pub(crate) fn start(hold: f32) -> Steady {
+        Steady {
+            peak: hold,
+            ..Default::default()
+        }
+    }
+
+    /// Where to take what is dragged for the pointer having turned `turn`
+    /// (yaw, pitch) since the drag began, with the trigger or grip holding
+    /// it at `hold`; none while that is being let go.
+    pub(crate) fn step(&mut self, turn: Vec2, hold: f32, dt: f32) -> Option<Vec2> {
+        let turn = Vec2::new(self.turn.x + wrap(turn.x - self.turn.x), turn.y);
+        self.peak = hold.max(self.peak - PEAK_FALL * dt);
+        if hold < self.peak - LET_GO_DROP || dt <= 0.0 {
+            self.turn = turn;
+            return None;
+        }
+        let ease = |hz: f32| {
+            let r = std::f32::consts::TAU * hz * dt;
+            r / (r + 1.0)
+        };
+        let velocity = (turn - self.turn) / dt;
+        self.velocity += ease(STEADY_SPEED_HZ) * (velocity - self.velocity);
+        self.at += ease(STEADY_HZ + STEADY_RISE * self.velocity.length()) * (turn - self.at);
+        self.turn = turn;
+        Some(self.at)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Drag {
     hand: usize,
+    /// Where the hand pointed when this way of moving began.
     start: (f32, f32),
+    /// Swinging the picture round you, tilting a flat screen to face you
+    /// (grip and trigger), rather than moving a flat screen straight (the
+    /// grip alone).
+    tilts: bool,
+    /// The grip took hold of a flat screen: let go of the trigger, it moves
+    /// straight again.
+    held: bool,
+    steady: Steady,
+}
+
+impl Drag {
+    fn begin(hand: usize, start: (f32, f32), tilts: bool, held: bool, h: &Hand) -> Drag {
+        Drag {
+            hand,
+            start,
+            tilts,
+            held,
+            steady: Steady::start(if tilts { h.trigger } else { h.squeeze }),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -141,37 +281,71 @@ impl Controls {
         let prev = self.prev;
         let gripping = |h: &Hand| h.squeeze > GRIP;
 
-        // Dome drag: grip held, then trigger, on a hand not pointing at a panel.
+        // With the laser showing, a grip squeezed off the panels takes hold of
+        // a flat screen, as of a panel, and moves it straight; with the
+        // trigger as well it tilts. Grip, then trigger, on a hand not
+        // pointing at a panel swings any picture round you.
         match self.drag {
-            Some(d) => {
+            Some(mut d) => {
                 let h = &hands[d.hand];
-                if gripping(h) && h.trigger > TRIGGER * 0.5 {
-                    if let Some((_, rot)) = h.aim {
-                        let (yaw, pitch) = angles(rot, anchor);
-                        out.push(Cmd::DragTo {
-                            yaw: wrap(yaw - d.start.0),
-                            pitch: pitch - d.start.1,
-                        });
-                    }
+                let tilts = tilting(d.tilts, h.trigger);
+                let held = if d.held {
+                    h.squeeze > GRIP * GRIP_HOLD
                 } else {
+                    gripping(h) && tilts
+                };
+                if !held {
                     self.drag = None;
                     out.push(Cmd::DragEnd);
+                } else if let Some((_, rot)) = h.aim {
+                    let (yaw, pitch) = angles(rot, anchor);
+                    if tilts != d.tilts {
+                        // The other way of moving, from where it is now.
+                        d = Drag::begin(d.hand, (yaw, pitch), tilts, d.held, h);
+                        out.push(Cmd::DragEnd);
+                        out.push(if tilts {
+                            Cmd::DragBegin
+                        } else {
+                            Cmd::MoveBegin
+                        });
+                    }
+                    let turn = Vec2::new(wrap(yaw - d.start.0), pitch - d.start.1);
+                    let hold = if d.tilts { h.trigger } else { h.squeeze };
+                    if let Some(turn) = d.steady.step(turn, hold, ctx.dt) {
+                        let yaw = wrap(turn.x);
+                        out.push(if d.tilts {
+                            Cmd::DragTo { yaw, pitch: turn.y }
+                        } else {
+                            Cmd::MoveTo {
+                                yaw,
+                                from: d.start.1,
+                                to: d.start.1 + turn.y,
+                            }
+                        });
+                    }
+                    self.drag = Some(d);
                 }
             }
-            None if ctx.playing && !ctx.over_ui => {
-                for i in 0..2 {
-                    let h = &hands[i];
-                    if gripping(h)
-                        && h.trigger > TRIGGER
-                        && prev[i].trigger <= TRIGGER
-                        && let Some((_, rot)) = h.aim
-                    {
-                        self.drag = Some(Drag {
-                            hand: i,
-                            start: angles(rot, anchor),
-                        });
-                        out.push(Cmd::DragBegin);
-                        break;
+            None if ctx.playing => {
+                let grabbed = ctx
+                    .grip_outside
+                    .filter(|_| ctx.movable)
+                    .and_then(|i| Some((i, hands[i].aim?.1)));
+                if let Some((i, rot)) = grabbed {
+                    self.drag = Some(Drag::begin(i, angles(rot, anchor), false, true, &hands[i]));
+                    out.push(Cmd::MoveBegin);
+                } else if !ctx.over_ui {
+                    for i in 0..2 {
+                        let h = &hands[i];
+                        if gripping(h)
+                            && h.trigger > TRIGGER
+                            && prev[i].trigger <= TRIGGER
+                            && let Some((_, rot)) = h.aim
+                        {
+                            self.drag = Some(Drag::begin(i, angles(rot, anchor), true, false, h));
+                            out.push(Cmd::DragBegin);
+                            break;
+                        }
                     }
                 }
             }
@@ -196,6 +370,16 @@ impl Controls {
             }
 
             let s = hand.stick;
+            // A hand holding something pushes it back or pulls it in, and its
+            // thumbstick does nothing else meanwhile.
+            let dragging = self.drag.is_some_and(|d| d.hand == i);
+            if ctx.holding[i] || dragging {
+                self.held[i] = Default::default();
+                if dragging && s.y.abs() > PUSH_DEADZONE {
+                    out.push(Cmd::Push(s.y));
+                }
+                continue;
+            }
             let grip = gripping(hand);
             if !grip && (!playing || ctx.over_ui) {
                 // Menus: left / right pages the list pointed at, or steps the
@@ -239,8 +423,18 @@ impl Controls {
             }
         }
 
+        // Both grips squeezed together recenter: the first one in has taken
+        // hold of a flat screen, and puts it back.
         let both = |h: &[Hand; 2]| h.iter().all(|h| h.squeeze > 0.8 && h.trigger < 0.3);
-        if both(hands) && !both(&prev) && self.drag.is_none() {
+        if both(hands) && !both(&prev) && self.drag.is_none_or(|d| d.held && !d.tilts) {
+            if let Some(d) = self.drag.take() {
+                out.push(Cmd::MoveTo {
+                    yaw: 0.0,
+                    from: d.start.1,
+                    to: d.start.1,
+                });
+                out.push(Cmd::DragEnd);
+            }
             out.push(Cmd::Recenter);
         }
         if ctx.click_outside && !any_grip && ctx.playing {
@@ -535,17 +729,13 @@ mod tests {
             vec![Cmd::DragBegin],
             "no UI toggle while gripping"
         );
-        // Point 20 degrees to the right and 10 up.
-        h[1].aim = Some((
-            Vec3::ZERO,
-            Quat::from_euler(
-                glam::EulerRot::YXZ,
-                (-20f32).to_radians(),
-                10f32.to_radians(),
-                0.0,
-            ),
-        ));
-        match run(&mut c, &h, ctx(true))[..] {
+        // Point 20 degrees to the right and 10 up: steadied, it gets there.
+        h[1].aim = aim(-20.0, 10.0);
+        let mut last = Vec::new();
+        for _ in 0..20 {
+            last = run(&mut c, &h, ctx(true));
+        }
+        match last[..] {
             [Cmd::DragTo { yaw, pitch }] => {
                 assert!(
                     (yaw + 20.0).abs() < 0.01 && (pitch - 10.0).abs() < 0.01,
@@ -572,5 +762,252 @@ mod tests {
             ..ctx(true)
         };
         assert_eq!(run(&mut c, &h, click), vec![Cmd::ToggleUi]);
+    }
+
+    /// Aimed `yaw` degrees left and `pitch` up.
+    fn aim(yaw: f32, pitch: f32) -> Option<(Vec3, Quat)> {
+        let q = Quat::from_euler(
+            glam::EulerRot::YXZ,
+            yaw.to_radians(),
+            pitch.to_radians(),
+            0.0,
+        );
+        Some((Vec3::ZERO, q))
+    }
+
+    #[test]
+    fn the_grip_moves_a_flat_screen_straight_and_with_the_trigger_tilts_it() {
+        let flat = Context {
+            movable: true,
+            ..ctx(true)
+        };
+        let grip = Context {
+            grip_outside: Some(RIGHT),
+            ..flat
+        };
+        // The trigger alone clicks at once, as on any picture.
+        let mut c = Controls::default();
+        let mut h = hands();
+        h[RIGHT].trigger = 1.0;
+        let pressed = Context {
+            click_outside: true,
+            ..flat
+        };
+        assert_eq!(run(&mut c, &h, pressed), vec![Cmd::ToggleUi]);
+
+        // The grip takes hold, and moved up and round, the screen settles
+        // under the pointer.
+        let mut c = Controls::default();
+        let mut h = hands();
+        h[RIGHT].aim = aim(0.0, 10.0);
+        h[RIGHT].squeeze = 1.0;
+        assert_eq!(run(&mut c, &h, grip), vec![Cmd::MoveBegin]);
+        h[RIGHT].aim = aim(-1.0, 15.0);
+        let mut last = Vec::new();
+        for _ in 0..20 {
+            last = run(&mut c, &h, flat);
+        }
+        match last[..] {
+            [Cmd::MoveTo { yaw, from, to }] => assert!(
+                (yaw + 1.0).abs() < 0.01 && (from - 10.0).abs() < 0.01 && (to - 15.0).abs() < 0.01,
+                "{yaw} {from} {to}"
+            ),
+            ref o => panic!("{o:?}"),
+        }
+        // The trigger as well tilts it from where it is; let go, it moves
+        // straight again.
+        h[RIGHT].trigger = 1.0;
+        let out = run(&mut c, &h, flat);
+        assert!(
+            matches!(out[..], [Cmd::DragEnd, Cmd::DragBegin, Cmd::DragTo { .. }]),
+            "{out:?}"
+        );
+        h[RIGHT].trigger = 0.0;
+        let out = run(&mut c, &h, flat);
+        assert!(
+            matches!(out[..], [Cmd::DragEnd, Cmd::MoveBegin, Cmd::MoveTo { .. }]),
+            "{out:?}"
+        );
+        h[RIGHT].squeeze = 0.0;
+        assert_eq!(run(&mut c, &h, flat), vec![Cmd::DragEnd]);
+
+        // With the controls hidden there is no laser, and a grip takes
+        // nothing.
+        let mut c = Controls::default();
+        let mut h = hands();
+        h[RIGHT].squeeze = 1.0;
+        let hidden = Context {
+            movable: false,
+            ..grip
+        };
+        assert_eq!(run(&mut c, &h, hidden), vec![]);
+
+        // Both grips squeezed together recenter, and the screen the first
+        // took is put back.
+        let mut c = Controls::default();
+        let mut h = hands();
+        h[RIGHT].squeeze = 1.0;
+        run(&mut c, &h, grip);
+        h[RIGHT].aim = aim(3.0, 3.0);
+        h[LEFT].squeeze = 1.0;
+        let out = run(&mut c, &h, flat);
+        let back = Cmd::MoveTo {
+            yaw: 0.0,
+            from: 0.0,
+            to: 0.0,
+        };
+        assert!(
+            out.ends_with(&[back, Cmd::DragEnd, Cmd::Recenter]),
+            "{out:?}"
+        );
+    }
+
+    /// Where a swing took the picture this frame (yaw), if it did.
+    fn swung(out: &[Cmd]) -> Option<f32> {
+        out.iter().find_map(|c| match c {
+            Cmd::DragTo { yaw, .. } => Some(*yaw),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_drag_is_steadied_and_let_go_without_a_jolt() {
+        let swing = Context {
+            dt: 1.0 / 90.0,
+            ..ctx(true)
+        };
+        let begin = |h: &mut [Hand; 2]| {
+            let mut c = Controls::default();
+            h[RIGHT].squeeze = 1.0;
+            h[RIGHT].trigger = 1.0;
+            assert_eq!(run(&mut c, h, swing), vec![Cmd::DragBegin]);
+            c
+        };
+        let mut h = hands();
+        let follow = |c: &mut Controls, h: &[Hand; 2]| swung(&run(c, h, swing));
+
+        // Half a degree of shake either way each frame hardly shows.
+        let mut c = begin(&mut h);
+        let mut worst = 0f32;
+        for i in 0..90 {
+            h[RIGHT].aim = aim(if i % 2 == 0 { 0.5 } else { -0.5 }, 0.0);
+            let yaw = follow(&mut c, &h).expect("follows");
+            if i >= 45 {
+                worst = worst.max(yaw.abs());
+            }
+        }
+        assert!(worst < 0.1, "{worst}");
+
+        // A sweep of 30° a second is followed about a degree behind, and
+        // settles under the pointer when it stops.
+        let mut h = hands();
+        let mut c = begin(&mut h);
+        let mut yaw = 0.0;
+        for i in 1..=90 {
+            h[RIGHT].aim = aim(i as f32 / 3.0, 0.0);
+            yaw = follow(&mut c, &h).expect("follows");
+        }
+        assert!(yaw < 30.0 && yaw > 28.5, "{yaw}");
+        for _ in 0..45 {
+            yaw = follow(&mut c, &h).expect("follows");
+        }
+        assert!((yaw - 30.0).abs() < 0.05, "{yaw}");
+
+        // Swung round behind you, it goes the short way, not back round.
+        let mut h = hands();
+        let mut c = begin(&mut h);
+        let mut last = 0.0;
+        for i in 1..=100 {
+            h[RIGHT].aim = aim(-2.0 * i as f32, 0.0);
+            let yaw = follow(&mut c, &h).expect("follows");
+            assert!(wrap(yaw - last).abs() < 20.0, "{last} then {yaw}");
+            last = yaw;
+        }
+        for _ in 0..90 {
+            last = follow(&mut c, &h).expect("follows");
+        }
+        assert!((last - 160.0).abs() < 0.05, "{last}");
+
+        // Let go, the trigger's fall jolts the pointer: the picture stays.
+        let mut h = hands();
+        let mut c = begin(&mut h);
+        for _ in 0..45 {
+            follow(&mut c, &h);
+        }
+        h[RIGHT].trigger = 0.8;
+        h[RIGHT].aim = aim(1.0, -1.0);
+        assert_eq!(follow(&mut c, &h), None);
+        h[RIGHT].trigger = 0.5;
+        h[RIGHT].aim = aim(1.5, -1.5);
+        assert_eq!(follow(&mut c, &h), None);
+        h[RIGHT].trigger = 0.2;
+        assert_eq!(run(&mut c, &h, swing), vec![Cmd::DragEnd]);
+
+        // Easing off the trigger slowly isn't letting go.
+        let mut h = hands();
+        let mut c = begin(&mut h);
+        for i in 0..90 {
+            h[RIGHT].trigger = 1.0 - 0.3 * i as f32 / 90.0;
+            h[RIGHT].aim = aim(i as f32 / 9.0, 0.0);
+            assert!(follow(&mut c, &h).is_some(), "frame {i}");
+        }
+    }
+
+    #[test]
+    fn a_held_screen_or_panel_takes_its_hands_thumbstick() {
+        let flat = Context {
+            movable: true,
+            ..ctx(true)
+        };
+        let mut c = Controls::default();
+        let mut h = hands();
+        h[RIGHT].squeeze = 1.0;
+        let grip = Context {
+            grip_outside: Some(RIGHT),
+            ..flat
+        };
+        assert_eq!(run(&mut c, &h, grip), vec![Cmd::MoveBegin]);
+        // Forward pushes it, and doesn't raise you, change the volume or
+        // seek.
+        h[RIGHT].stick = Vec2::new(0.3, 0.9);
+        let out = run(&mut c, &h, flat);
+        assert!(out.contains(&Cmd::Push(0.9)), "{out:?}");
+        assert!(
+            !out.iter()
+                .any(|c| matches!(c, Cmd::Height(_) | Cmd::Volume(_) | Cmd::Seek(_))),
+            "{out:?}"
+        );
+        // The other hand's thumbstick works as ever.
+        h[LEFT].stick = Vec2::new(0.0, 1.0);
+        let out = run(&mut c, &h, flat);
+        assert!(out.iter().any(|c| matches!(c, Cmd::Pitch(_))), "{out:?}");
+
+        // Holding a panel with the right grip: up no longer raises you; the
+        // app pushes the panel itself.
+        let mut h = hands();
+        h[RIGHT].squeeze = 1.0;
+        h[RIGHT].stick = Vec2::new(0.0, 0.9);
+        let holding = Context {
+            holding: [false, true],
+            ..ctx(true)
+        };
+        assert_eq!(run(&mut Controls::default(), &h, holding), vec![]);
+    }
+
+    #[test]
+    fn a_moved_screen_keeps_the_spot_taken_under_the_pointer() {
+        // 4 m away, the pointer from level to 45° up: 4 m higher.
+        assert!((rise(4.0, 0.0, 45.0) - 4.0).abs() < 1e-4);
+        assert_eq!(rise(4.0, 10.0, 10.0), 0.0);
+        assert!(rise(4.0, 5.0, -5.0) < 0.0);
+        // Pointing straight up doesn't send it off for ever.
+        assert!(rise(4.0, 0.0, 90.0).is_finite());
+    }
+
+    #[test]
+    fn a_full_push_doubles_the_distance_a_second() {
+        assert_eq!(pushed(4.0, 0.1, 1.0), 4.0, "a resting thumbstick");
+        assert!((pushed(4.0, 1.0, 1.0) - 8.0).abs() < 1e-4);
+        assert!((pushed(4.0, -1.0, 0.5) - 4.0 / 2f32.sqrt()).abs() < 1e-4);
     }
 }

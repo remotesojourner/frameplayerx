@@ -1069,6 +1069,20 @@ impl Library {
         self.in_tx(|c| set_user_format_conn(c, id, format.as_ref()))
     }
 
+    /// Stores how long a video is, read when it was opened, while nothing
+    /// has probed it yet: without a length a play never counts as watched
+    /// before its very end ([`WATCHED_FRACTION`]).
+    pub fn note_duration(&self, id: MediaId, duration: f64) -> Result<()> {
+        let duration = finite(duration, "duration")?;
+        self.with(|c| {
+            c.execute(
+                "UPDATE media SET duration = ?2 WHERE id = ?1 AND duration IS NULL",
+                params![id.0, duration],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Stores the format found when the video was opened, unless the one
     /// stored has stronger evidence (a probe found metadata, or the source
     /// declared it). Server videos are probed only when the worker gets to
@@ -2185,6 +2199,21 @@ mod tests {
         assert!(lib.history(10).unwrap().is_empty());
         let r = lib.get(a).unwrap().unwrap();
         assert_eq!((r.last_played, r.play_count, r.favorite), (None, 0, true));
+    }
+
+    #[test]
+    fn a_length_read_on_opening_lets_a_first_play_count_as_watched() {
+        let lib = lib();
+        let a = add(&lib, "/a.mp4");
+        lib.note_duration(a, 100.0).unwrap();
+        // A probe's length, once there, stays.
+        lib.note_duration(a, 50.0).unwrap();
+        assert_eq!(lib.get(a).unwrap().unwrap().duration, Some(100.0));
+        let s = lib.start_playback(a).unwrap();
+        lib.update_playback(s, 95.0, false).unwrap();
+        let r = lib.get(a).unwrap().unwrap();
+        assert_eq!((r.play_count, r.resume_position), (1, 0.0));
+        assert!(lib.note_duration(a, f64::NAN).is_err());
     }
 
     #[test]

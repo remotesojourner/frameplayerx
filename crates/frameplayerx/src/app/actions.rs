@@ -369,6 +369,7 @@ impl App {
                     p.skips.hide();
                 }
             }
+            Action::RetryHardwareDecoder => self.retry_hardware_decoder(),
         }
     }
 
@@ -518,13 +519,40 @@ impl App {
         });
     }
 
+    /// Closes `p`, and shows on its row in the folder listed, which isn't
+    /// listed again, how far it got, as its server or the watch history
+    /// now has it: neither keeps a play with the history off and no
+    /// server, and a video once watched stays watched.
+    pub(super) fn close_video(&mut self, p: Playback) {
+        let location = p.request.location.clone();
+        let kept = p.reports_watching() || self.settings.watch_history;
+        let (at, length) = (p.player.position(), p.player.duration());
+        let ended = p.player.state() == PlayerState::Ended;
+        p.close(&self.services.library);
+        let Some(e) = self
+            .ui
+            .folder_mut()
+            .filter(|_| kept)
+            .and_then(|b| b.entries.iter_mut().find(|e| e.location == location))
+        else {
+            return;
+        };
+        if ended || (length > 0.0 && at >= length * fp_library::WATCHED_FRACTION) {
+            e.progress = Some(0.0);
+            e.played = true;
+        } else if length > 0.0 {
+            e.progress = Some((at / length).clamp(0.0, 1.0) as f32);
+        }
+        self.panels[MAIN].request_repaint();
+    }
+
     /// Closes the video, and drops one still opening.
     pub(super) fn close_playback(&mut self) {
         self.cancel_folder_play_all();
         self.close_subtitle_search();
         self.reopen_tracks = false;
         if let Some(p) = self.playback.take() {
-            p.close(&self.services.library);
+            self.close_video(p);
         }
         if self.ui.opening.take().is_some() {
             self.open_seq += 1;

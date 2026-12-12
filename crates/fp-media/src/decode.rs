@@ -365,6 +365,26 @@ impl Rpus {
 #[cfg(target_os = "linux")]
 const STARTUP_PACKETS: usize = 240;
 
+/// How long the native decoder waits, its failed session closed, before
+/// starting again when it failed to start with nothing else on the driver
+/// ([`Decoder::fall_back`]). A guess: how long the firmware takes to
+/// recover after a crash hasn't been measured.
+#[cfg(target_os = "linux")]
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether `why`, a native decoder failing before its first frame, reads
+/// as it being short of room (memory or sessions, which the player calls
+/// busy) rather than refusing the stream. A refusal to admit it says who
+/// holds the driver already.
+#[cfg(target_os = "linux")]
+fn start_failure(why: &Error) -> bool {
+    if matches!(why, Error::HardwareBusy(..) | Error::HardwareTooBig(_)) {
+        return false;
+    }
+    let why = why.to_string().to_ascii_lowercase();
+    why.contains("memory") || why.contains("busy") || why.contains("no free")
+}
+
 #[cfg(target_os = "linux")]
 struct Native {
     dec: crate::v4l2::V4l2Decoder,
@@ -374,6 +394,11 @@ struct Native {
     /// Packets sent before the first frame (None once frames flow or the
     /// startup window is exceeded).
     startup: Option<Vec<Packet>>,
+    /// Startup packets to send again before new ones, into a decoder
+    /// started afresh after it failed to start.
+    replay: std::collections::VecDeque<Packet>,
+    /// It has been started again once: a failure now goes to the fallback.
+    restarted: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -865,6 +890,8 @@ impl Decoder {
                 par: own,
                 hw,
                 startup: Some(Vec::new()),
+                replay: Default::default(),
+                restarted: false,
             })),
             replay: Default::default(),
             replay_end: false,
@@ -1000,24 +1027,48 @@ impl Decoder {
 
     /// Replaces a failed native decoder with the next candidates (FFmpeg's
     /// V4L2 wrapper, then software), replaying startup packets into it.
+    /// One that failed to start with no other program on the driver wasn't
+    /// short of room: its firmware can refuse a session for a while after
+    /// crashing (Steam's store trailers have done that), so it is started
+    /// once more, [`RESTART_WAIT`] after its session closed, and then goes
+    /// to software.
     #[cfg(target_os = "linux")]
     fn fall_back(&mut self, why: &Error) -> Result<()> {
         let Some(mut native) = self.native.take() else {
             return Ok(());
         };
-        log::warn!(
-            "{}: {why}; falling back to FFmpeg decoding{}",
-            self.name,
-            if native.startup.is_some() {
-                ""
-            } else {
-                " (resumes at the next keyframe)"
-            }
-        );
-        let startup = native.startup.take().unwrap_or_default();
+        let start = native.startup.is_some() && start_failure(why);
+        let others = if start {
+            native.dec.other_programs()
+        } else {
+            Vec::new()
+        };
+        let restart = start && others.is_empty() && !native.restarted && !native.dec.ended();
+        if restart {
+            log::warn!(
+                "{}: {why}; nothing else holds the driver: starting it again in {} s",
+                self.name,
+                RESTART_WAIT.as_secs_f32()
+            );
+        } else {
+            log::warn!(
+                "{}: {why}; falling back to FFmpeg decoding{}",
+                self.name,
+                if native.startup.is_some() {
+                    ""
+                } else {
+                    " (resumes at the next keyframe)"
+                }
+            );
+        }
+        let mut startup: std::collections::VecDeque<Packet> =
+            native.startup.take().unwrap_or_default().into();
+        startup.append(&mut native.replay);
         // FFmpeg's V4L2 wrapper feeds the device the same way, so a stream
-        // the hardware flags as broken goes straight to software.
-        let hw = if native.dec.pictures_broken() {
+        // the hardware flags as broken goes straight to software, as does
+        // one it couldn't start with nothing else on it: firmware refusing
+        // a session refuses the wrapper's too, which has no fallback.
+        let hw = if native.dec.pictures_broken() || (start && others.is_empty()) {
             HwDecode::Off
         } else {
             native.hw
@@ -1025,7 +1076,7 @@ impl Decoder {
         // Close the failed device session before opening the next decoder:
         // FFmpeg's V4L2 wrapper needs a session of its own, and the driver
         // refuses one more while Steam holds others, so it went to software.
-        // SAFETY: allocation, freed below.
+        // SAFETY: allocation, freed below or by the native decoder it goes to.
         let mut par = unsafe { ff::avcodec_parameters_alloc() };
         // SAFETY: par is non-null when copied into; native.par is valid
         // while native is.
@@ -1035,6 +1086,24 @@ impl Decoder {
             return Err(Error::Unsupported("codec parameters copy".into()));
         }
         drop(native);
+        if restart {
+            std::thread::sleep(RESTART_WAIT);
+            match crate::v4l2::V4l2Decoder::open(par, self.time_base) {
+                Ok(dec) => {
+                    log::info!("{}: started again", self.name);
+                    self.native = Some(Box::new(Native {
+                        dec,
+                        par,
+                        hw,
+                        startup: Some(Vec::new()),
+                        replay: startup,
+                        restarted: true,
+                    }));
+                    return Ok(());
+                }
+                Err(e) => log::warn!("{}: starting again: {e}", self.name),
+            }
+        }
         let next = Self::open_with(par, self.time_base, hw, false);
         // SAFETY: our copy; open_with copied what it needs.
         unsafe { ff::avcodec_parameters_free(&mut par) };
@@ -1043,9 +1112,44 @@ impl Decoder {
         self.name = std::mem::take(&mut next.name);
         self.hardware = next.hardware;
         self.hardware_error = (!next.hardware).then(|| why.to_string());
-        self.replay = startup.into();
+        if start && !next.hardware {
+            self.hardware_holders = crate::SessionHolders {
+                nobody_else: others.is_empty(),
+                programs: others,
+                recording_blocks: false,
+            };
+        }
+        self.replay = startup;
         log::info!("now decoding with {}", self.name);
         Ok(())
+    }
+
+    /// Sends the startup packets kept for a native decoder started again
+    /// ([`Decoder::fall_back`]) before any new one: `Ok(false)` while it is
+    /// full, as [`Decoder::send`].
+    #[cfg(target_os = "linux")]
+    fn send_native_replay(&mut self) -> Result<bool> {
+        let Some(n) = self.native.as_mut() else {
+            return Ok(true);
+        };
+        while let Some(p) = n.replay.pop_front() {
+            match n.dec.send(p.as_ptr()) {
+                Ok(true) => {
+                    if let Some(s) = n.startup.as_mut() {
+                        s.push(p);
+                    }
+                }
+                Ok(false) => {
+                    n.replay.push_front(p);
+                    return Ok(false);
+                }
+                Err(e) => {
+                    n.replay.push_front(p);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Sends a packet (or end of stream when `pkt` is null). Returns false if
@@ -1072,8 +1176,23 @@ impl Decoder {
             // SAFETY: a packet of the caller's.
             r.sent(unsafe { &*pkt });
         }
+        // Round again when the native decoder is started again after
+        // failing: it takes the startup packets, then this one. Without one,
+        // FFmpeg's decoder takes them below.
         #[cfg(target_os = "linux")]
-        if let Some(n) = self.native.as_mut() {
+        loop {
+            match self.send_native_replay() {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(e) if e.is_annexb_refused() => return Err(e),
+                Err(e) => {
+                    self.fall_back(&e)?;
+                    continue;
+                }
+            }
+            let Some(n) = self.native.as_mut() else {
+                break;
+            };
             match n.dec.send(pkt) {
                 Ok(accepted) => {
                     if accepted
@@ -1373,6 +1492,32 @@ mod tests {
     use fp_core::ByteSource;
     use fp_core::source::FileSource;
     use std::sync::Arc;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_short_of_room_is_told_from_a_refusal() {
+        let unsupported = |why: &str| Error::Unsupported(why.into());
+        // What the driver said when its firmware refused a session.
+        assert!(start_failure(&unsupported(
+            "V4L2 STREAMON capture: Cannot allocate memory (os error 12)"
+        )));
+        assert!(start_failure(&unsupported(
+            "V4L2 capture got 3 of the 7 buffers wanted, fewer than the 7 the decoder keeps: \
+             the driver is out of memory"
+        )));
+        assert!(start_failure(&unsupported(
+            "V4L2 STREAMON capture: Device or resource busy (os error 16)"
+        )));
+        // A stream it can't decode, or one it said it had no room for.
+        assert!(!start_failure(&unsupported(
+            "V4L2: 10 pictures in a row flagged as broken"
+        )));
+        assert!(!start_failure(&Error::HardwareBusy(
+            "held by Steam".into(),
+            Default::default()
+        )));
+        assert!(!start_failure(&Error::HardwareTooBig("8192x8192".into())));
+    }
     use std::sync::atomic::AtomicBool;
 
     fn decode_all(name: &str, max: usize) -> (String, Vec<crate::VideoFrame>) {

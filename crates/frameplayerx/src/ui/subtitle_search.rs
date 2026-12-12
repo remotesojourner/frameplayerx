@@ -404,10 +404,17 @@ fn refine(ui: &mut egui::Ui, search: &mut Search) {
                 (tr!("subtitle-any"), ContentFilter::Any),
             ],
         );
+        // The theme's widget fills are the scroll bars'; the box keeps a
+        // surface. Not in a scope, which would change how the row wraps.
+        let style = ui.style().clone();
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_fill = theme::SURFACE_3;
+        w.hovered.bg_fill = theme::SURFACE_3;
         ui.checkbox(
             &mut query.include_translations,
             tr!("subtitle-include-translations"),
         );
+        ui.set_style(style);
     });
     search.dirty |= filters != (query.sdh, query.content, query.include_translations);
 }

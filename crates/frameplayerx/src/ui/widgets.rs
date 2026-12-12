@@ -25,15 +25,23 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// quite does, so they never showed in the headset.
 pub trait Tip {
     fn tip(self, word: &str) -> Self;
+    /// [`Tip::tip`] by the part `over`, for a control whose parts say
+    /// different things.
+    fn tip_over(self, word: &str, over: Rect) -> Self;
 }
 
 impl Tip for Response {
     fn tip(self, word: &str) -> Response {
+        let over = self.rect;
+        self.tip_over(word, over)
+    }
+
+    fn tip_over(self, word: &str, over: Rect) -> Response {
         // A control that can't be used says why too.
-        let over = self.hovered() || (!self.enabled() && self.contains_pointer());
+        let shown = self.hovered() || (!self.enabled() && self.contains_pointer());
         let t = self
             .ctx
-            .animate_bool_with_time(self.id.with("tip"), over, 0.1);
+            .animate_bool_with_time(self.id.with("tip"), shown, 0.1);
         if t > 0.01 {
             let painter = self.ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Tooltip,
@@ -50,14 +58,14 @@ impl Tip for Response {
             );
             let size = g.size() + Vec2::new(18.0, 10.0);
             // Above the control, or below it at the top edge of the panel.
-            let above = self.rect.top() - size.y - 8.0;
+            let above = over.top() - size.y - 8.0;
             let y = if above >= screen.top() + 2.0 {
                 above + (1.0 - t) * 4.0
             } else {
-                self.rect.bottom() + 8.0 - (1.0 - t) * 4.0
+                over.bottom() + 8.0 - (1.0 - t) * 4.0
             };
             let x = fit(
-                self.rect.center().x - size.x / 2.0,
+                over.center().x - size.x / 2.0,
                 size.x,
                 screen.left() + 4.0,
                 screen.right() - 4.0,
@@ -162,6 +170,11 @@ pub fn toast_line(ui: &mut Ui, text: &str) {
             .font(theme::icon(22.0))
             .color(theme::ACCENT_HOVER),
     );
+    toast_text(ui, text);
+}
+
+/// A toast's text alone, for a pill with a symbol of its own.
+pub fn toast_text(ui: &mut Ui, text: &str) {
     // A floating pill has no width of its own to wrap at.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().text_color();
@@ -1181,7 +1194,8 @@ const OVER_SLIDER: &str = "over-slider";
 /// How far (in points, along its direction) a press goes to start scrolling a
 /// list; from there on it is no longer a click. About a degree and a half:
 /// clicks wander far less up and down than sideways, and only 1 of 35 clicks
-/// recorded on the headset went further.
+/// recorded on the headset went further. This and [`FLICK`] are for a panel
+/// at its usual distance (see [`crate::world::distance_factor`]).
 const LIST_REACH: f32 = 25.0;
 
 /// A let-go slower than this (points a second) is the trigger's tip, not a
@@ -1233,6 +1247,7 @@ fn drag_list(ui: &Ui, key: egui::Id, axis: usize) {
     let Some(mut state) = egui::scroll_area::State::load(ctx, g.id) else {
         return;
     };
+    let far = crate::world::distance_factor(ctx);
     let (pressed, down, origin, pos, delta, velocity, dt) = ctx.input(|i| {
         (
             i.pointer.any_pressed(),
@@ -1277,7 +1292,7 @@ fn drag_list(ui: &Ui, key: egui::Id, axis: usize) {
             // Past both reaches at once, the press goes the way it went
             // further, if a list lies that way.
             let other_way = press.armed[1 - axis] && across > along;
-            if along > LIST_REACH && !other_way {
+            if along > LIST_REACH * far && !other_way {
                 g.scrolling = true;
                 press.holder = Some(key);
                 ctx.data_mut(|d| {
@@ -1292,7 +1307,7 @@ fn drag_list(ui: &Ui, key: egui::Id, axis: usize) {
     } else {
         // Let go off its panel, the pointer's speed means nothing.
         let on_panel = pos.is_some_and(|p| ctx.screen_rect().contains(p));
-        if g.scrolling && on_panel && velocity.abs() > FLICK {
+        if g.scrolling && on_panel && velocity.abs() > FLICK * far {
             g.velocity = velocity;
         }
         g.scrolling = false;
@@ -1880,6 +1895,38 @@ pub fn pause_mark(painter: &egui::Painter, center: Pos2, size: f32, color: Color
     }
 }
 
+/// The battery's icon for how full it is, a bolt while it charges, and its
+/// colour: the warning colour once it is nearly empty.
+pub fn battery_icon(b: crate::battery::Battery) -> (&'static str, Color32) {
+    use super::icons::*;
+    let icon = match (b.charging, b.percent) {
+        (true, _) => BATTERY_CHARGING,
+        (false, 90..) => BATTERY_FULL,
+        (false, 60..) => BATTERY_HIGH,
+        (false, 35..) => BATTERY_MEDIUM,
+        (false, BATTERY_LOW_PERCENT..) => BATTERY_LOW,
+        (false, _) => BATTERY_WARNING,
+    };
+    let color = if !b.charging && b.percent < BATTERY_LOW_PERCENT {
+        theme::WARN
+    } else {
+        theme::TEXT_2
+    };
+    (icon, color)
+}
+
+/// Below this the battery shows as nearly empty.
+const BATTERY_LOW_PERCENT: u8 = 15;
+
+/// How full the battery is, and whether it charges, in words.
+pub fn battery_text(b: crate::battery::Battery) -> String {
+    if b.charging {
+        tr!("battery-charging", percent = b.percent)
+    } else {
+        tr!("battery-level", percent = b.percent)
+    }
+}
+
 /// A small label on a translucent dark pill, for badges over pictures.
 pub fn badge(painter: &egui::Painter, text: &str, anchor: Pos2, align: Align2) {
     let g = painter.layout_no_wrap(
@@ -2121,5 +2168,71 @@ mod tests {
         pass(vec![moved(near + Vec2::new(54.5, 0.0))], &mut v);
         assert!(v.abs() < 1e-3, "{v}");
         pass(vec![button(near + Vec2::new(54.5, 0.0), false)], &mut v);
+    }
+
+    #[test]
+    fn the_scroll_bar_takes_a_press_a_trigger_pull_wide_and_covers_nothing() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut time = 0.0;
+        // The list's whole area, how far down it is, and whether the rows
+        // under the bar's edge took a click.
+        let mut pass = |dt: f64, events: Vec<egui::Event>| {
+            time += dt;
+            let input = egui::RawInput {
+                events,
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = (Rect::NOTHING, 0.0, 0.0, false);
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let area = ui.available_rect_before_wrap();
+                    let list = egui::ScrollArea::vertical().show_list(ui, |ui| {
+                        let width = ui.available_width();
+                        ui.allocate_response(Vec2::new(width, 4000.0), Sense::click())
+                            .clicked()
+                    });
+                    let max = list.content_size.y - list.inner_rect.height();
+                    out = (area, list.state.offset.y, max, list.inner);
+                });
+            });
+            out
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = |pos| egui::Event::PointerMoved(pos);
+        let frame = 1.0 / 60.0;
+        let (area, ..) = pass(frame, vec![]);
+        // 15 points in from the edge, as far as a trigger pull alone moves
+        // the ray; three quarters of the way down.
+        let at = Pos2::new(area.right() - 15.0, area.top() + area.height() * 0.75);
+        pass(0.1, vec![moved(at)]);
+        pass(0.1, vec![moved(at)]);
+        let (_, offset, max, _) = pass(frame, vec![button(at, true)]);
+        let share = offset / max;
+        assert!((0.7..0.85).contains(&share), "jumped to {share}");
+
+        // Flicked down and let go on the move, the list goes as far as the
+        // bar and stops there.
+        let mut to = at;
+        let mut dragged = offset;
+        for _ in 0..6 {
+            to.y += 15.0;
+            dragged = pass(frame, vec![moved(to)]).1;
+        }
+        assert!(dragged > offset, "{dragged} after {offset}");
+        let (_, released, _, clicked) = pass(frame, vec![button(to, false)]);
+        assert!(!clicked, "the rows end before the bar");
+        let (_, after, ..) = pass(0.5, vec![]);
+        assert!(
+            (after - released).abs() < 0.5,
+            "glided from {released} to {after}"
+        );
     }
 }

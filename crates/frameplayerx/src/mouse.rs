@@ -63,8 +63,9 @@ pub struct MousePointer {
     alt_held: bool,
     controller_dirs: [Option<Vec3>; 2],
     /// Empty-space left press: starting cursor angles and whether it has moved
-    /// far enough to become a picture drag.
-    outside_press: Option<((f32, f32), bool)>,
+    /// far enough to become a picture drag, and if so whether that drag moves
+    /// a flat screen (or swings the picture, with Alt).
+    outside_press: Option<((f32, f32), Option<bool>)>,
     /// `Alt + left drag` moving a panel: `(panel, start_angles, start_offset)`.
     panel_drag: Option<(usize, (f32, f32), [f32; 2])>,
 }
@@ -184,36 +185,49 @@ impl MousePointer {
         self.panel_drag.is_some()
     }
 
-    /// Handles empty-space left click (toggle controls) vs left drag (move the
-    /// picture).
+    /// Handles empty-space left click (toggle controls) vs left drag: on a
+    /// flat screen `movable` that moves it, as the trigger does; with Alt, or
+    /// on a 180°/360° picture, it swings the picture round you.
     pub fn update_outside_drag(
         &mut self,
         left_transition: Option<bool>,
         over_ui: bool,
         playing: bool,
+        movable: bool,
         out: &mut Vec<KmCmd>,
     ) {
         if left_transition == Some(true) && !over_ui && self.panel_drag.is_none() {
-            self.outside_press = Some(((self.yaw_deg, self.pitch_deg), false));
+            self.outside_press = Some(((self.yaw_deg, self.pitch_deg), None));
         }
-        if let Some(((y0, p0), ref mut dragging)) = self.outside_press {
+        if let Some(((y0, p0), ref mut drag)) = self.outside_press {
             if self.left_down {
                 let dyaw = wrap(self.yaw_deg - y0);
                 let dpitch = self.pitch_deg - p0;
-                if !*dragging && dyaw.hypot(dpitch) >= DRAG_START_DEG && playing {
-                    *dragging = true;
-                    out.push(KmCmd::Control(Cmd::DragBegin));
-                }
-                if *dragging {
-                    out.push(KmCmd::Control(Cmd::DragTo {
-                        yaw: dyaw,
-                        pitch: dpitch,
+                if drag.is_none() && dyaw.hypot(dpitch) >= DRAG_START_DEG && playing {
+                    let moves = movable && !self.alt_held;
+                    *drag = Some(moves);
+                    out.push(KmCmd::Control(if moves {
+                        Cmd::MoveBegin
+                    } else {
+                        Cmd::DragBegin
                     }));
                 }
+                match *drag {
+                    Some(true) => out.push(KmCmd::Control(Cmd::MoveTo {
+                        yaw: dyaw,
+                        from: p0,
+                        to: self.pitch_deg,
+                    })),
+                    Some(false) => out.push(KmCmd::Control(Cmd::DragTo {
+                        yaw: dyaw,
+                        pitch: dpitch,
+                    })),
+                    None => {}
+                }
             } else {
-                let was_dragging = *dragging;
+                let dragged = drag.is_some();
                 self.outside_press = None;
-                if was_dragging {
+                if dragged {
                     out.push(KmCmd::Control(Cmd::DragEnd));
                 } else if playing {
                     out.push(KmCmd::Control(Cmd::ToggleUi));
@@ -546,7 +560,7 @@ mod tests {
             1.0,
             false,
         );
-        mp.update_outside_drag(f1.left_transition, false, true, &mut cmds);
+        mp.update_outside_drag(f1.left_transition, false, true, false, &mut cmds);
         assert!(cmds.is_empty());
 
         let f2 = mp.begin_frame(
@@ -559,7 +573,7 @@ mod tests {
             1.0,
             false,
         );
-        mp.update_outside_drag(f2.left_transition, false, true, &mut cmds);
+        mp.update_outside_drag(f2.left_transition, false, true, false, &mut cmds);
         assert_eq!(cmds, vec![KmCmd::Control(Cmd::ToggleUi)]);
 
         // Left press + drag -> DragBegin, DragTo, DragEnd (no ToggleUi).
@@ -574,14 +588,14 @@ mod tests {
             1.0,
             false,
         );
-        mp.update_outside_drag(f3.left_transition, false, true, &mut cmds);
+        mp.update_outside_drag(f3.left_transition, false, true, false, &mut cmds);
         let f4 = mp.begin_frame(
             &hands,
             &[KmEvent::MouseMove { dx: 40.0, dy: 0.0 }],
             1.0,
             false,
         );
-        mp.update_outside_drag(f4.left_transition, false, true, &mut cmds);
+        mp.update_outside_drag(f4.left_transition, false, true, false, &mut cmds);
         assert!(matches!(
             cmds.as_slice(),
             [
@@ -601,7 +615,7 @@ mod tests {
             1.0,
             false,
         );
-        mp.update_outside_drag(f5.left_transition, false, true, &mut cmds);
+        mp.update_outside_drag(f5.left_transition, false, true, false, &mut cmds);
         assert_eq!(cmds, vec![KmCmd::Control(Cmd::DragEnd)]);
     }
 

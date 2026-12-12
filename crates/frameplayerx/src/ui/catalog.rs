@@ -7,7 +7,7 @@
 use super::page::{self, Card};
 use super::theme::{self, Weight};
 use super::widgets::{self, Kind, Tip};
-use super::{Action, View, fmt_time, icons};
+use super::{Action, Browse, View, fmt_time, icons};
 use crate::playback::OpenRequest;
 use egui::{Align2, Color32, RichText, Sense, Vec2};
 use fp_sources::{
@@ -71,6 +71,9 @@ pub enum Body {
     },
     /// A film, episode or video.
     Item { item: Box<CatalogItem> },
+    /// The server's Folders library, in the folder browser other sources
+    /// get: `name` is the library's.
+    Folders { name: String, browse: Box<Browse> },
 }
 
 /// A library, collection or folder, a page at a time.
@@ -513,7 +516,6 @@ impl CatalogView {
 
     pub fn reload(&mut self) -> Option<(u64, Load)> {
         let p = self.pages.last_mut()?;
-        p.loading = true;
         let load = match &p.body {
             Body::Home { .. } => Load::Home,
             Body::Search { asked, .. } => Load::Search(asked.clone()),
@@ -537,8 +539,26 @@ impl CatalogView {
             Body::Item { item } => Load::Item {
                 id: item.id.clone(),
             },
+            // Its folder is listed again as any source's is.
+            Body::Folders { .. } => return None,
         };
+        p.loading = true;
         Some((p.seq, load))
+    }
+
+    /// The folder listing on screen, a [`Body::Folders`] page's.
+    pub fn folder(&self) -> Option<&Browse> {
+        match self.pages.last().map(|p| &p.body) {
+            Some(Body::Folders { browse, .. }) => Some(browse),
+            _ => None,
+        }
+    }
+
+    pub fn folder_mut(&mut self) -> Option<&mut Browse> {
+        match self.pages.last_mut().map(|p| &mut p.body) {
+            Some(Body::Folders { browse, .. }) => Some(browse),
+            _ => None,
+        }
     }
 
     /// Whether the page shown has its Filters drawer open.
@@ -647,7 +667,8 @@ impl CatalogView {
                 }
                 true
             }
-            Body::Home { home: None, .. } => true,
+            // A folder page's listing loses it as other folder listings do.
+            Body::Home { home: None, .. } | Body::Folders { .. } => true,
             Body::Search { results, .. } => {
                 for (_, items) in results {
                     drop_from(items, id, locations, &mut forgotten);
@@ -744,6 +765,9 @@ pub fn page(
     let Some(p) = j.pages.last_mut() else {
         return Some(page::Go::Back);
     };
+    if let Body::Folders { browse, .. } = &mut p.body {
+        return super::folders::page(ui, v, trail, browse);
+    }
     let mut refresh = false;
     let mut play_all: Option<Go> = None;
     let back = page::trail_header(ui, trail, None, |ui| {
@@ -841,6 +865,8 @@ pub fn page(
                 caps,
             ),
             Body::Item { item } => details(ui, v, source, item, caps),
+            // Drawn by the folder browser before this.
+            Body::Folders { .. } => None,
         };
     });
     if let Some(go) = go {
@@ -947,6 +973,29 @@ fn follow(v: &mut View, source: &str, j: &mut CatalogView, go: Go) {
                 },
             );
         }
+        Go::Open(item) if item.is_folder_view() => {
+            let browse = Browse {
+                source: source.to_string(),
+                location: Some(item.location.clone()),
+                loading: true,
+                ..Default::default()
+            };
+            v.actions.push(Action::Browse {
+                source: source.to_string(),
+                location: browse.location.clone(),
+            });
+            // Its listing loads as any folder's does, not as the catalog's.
+            j.pages.push(Page {
+                seq: v.state.next_seq(),
+                request_seq: None,
+                loading: false,
+                error: None,
+                body: Body::Folders {
+                    name: item.name,
+                    browse: Box::new(browse),
+                },
+            });
+        }
         Go::Open(item) => {
             let seq = v.state.next_seq();
             let (load, body) = page_for(item);
@@ -1018,6 +1067,7 @@ pub fn page_name(p: &Page) -> String {
         Body::Grid(g) => g.title.clone(),
         Body::Series { series, .. } => series.name.clone(),
         Body::Item { item } => item.name.clone(),
+        Body::Folders { name, .. } => name.clone(),
     }
 }
 
@@ -1029,6 +1079,7 @@ fn has_content(body: &Body) -> bool {
         Body::Grid(g) => !g.items.is_empty(),
         Body::Series { episodes, .. } => !episodes.is_empty(),
         Body::Item { .. } => true,
+        Body::Folders { browse, .. } => !browse.entries.is_empty(),
     }
 }
 
@@ -1744,7 +1795,15 @@ fn episode_row(ui: &mut egui::Ui, v: &mut View, e: &CatalogItem) -> (bool, bool)
     if let Some(b) = vr_badge(e) {
         facts.push(b);
     }
+    let full_title = title.clone();
     let title = text(title, theme::font(Weight::SemiBold, 18.0), theme::TEXT, 1);
+    let line = egui::Rect::from_min_size(egui::pos2(left, rect.top() + 14.0), title.size());
+    // A title cut short shows whole while it is pointed at.
+    let resp = if title.elided && resp.hover_pos().is_some_and(|p| line.contains(p)) {
+        resp.tip_over(&full_title, line)
+    } else {
+        resp
+    };
     let facts = text(
         facts.join("  ·  "),
         theme::font(Weight::Regular, 15.0),

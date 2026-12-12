@@ -20,16 +20,21 @@ use crate::hands_free;
 use crate::jobs::Jobs;
 use crate::playback::{self, OpenRequest, Opened, Playback};
 use crate::services::Services;
-use crate::settings::{Settings, UI_SCALES};
+use crate::settings::{
+    ADJUST_BESIDE_DEG, BAR_DOWN_DEG, PERF_DISTANCE, SCREEN_HEIGHT_MAX, SCREEN_WIDTH, Settings,
+    UI_SCALES, straight_down,
+};
 use crate::ui::{
     self, Action, Browse, QuickConnect, Screen, SourcePage, SourceView, UiState, UpdateStatus, View,
 };
 use crate::world::{
-    Panel, Pointer, anchor_facing, anchor_from_head, follow, place, place_around, place_below,
-    player_frame, turned_with_picture,
+    Panel, Pointer, above_floor, anchor_facing, anchor_from_head, corner_scale, flat_screen_pose,
+    follow, near_corner, on_screen, place, place_around, place_below, player_frame,
+    screen_lift_deg, screen_point, turned_with_picture,
 };
 use fp_core::PlaybackStatus;
 use fp_core::format::Projection;
+use fp_core::view::BackgroundEnvironment;
 use fp_library::{Library, PlaylistId};
 use fp_media::{PlayerState, VideoFrame};
 use fp_render::{QuadDraw, Renderer, VideoParams};
@@ -63,6 +68,9 @@ pub struct FrameInput {
     /// True while the OpenXR session does not have focus (e.g. SteamVR
     /// dashboard open); physical keyboard and mouse events are ignored.
     pub unfocused: bool,
+    /// The floor's height in the play space, metres, where the runtime
+    /// knows it.
+    pub floor: Option<f32>,
 }
 
 /// A panel or pointer ray for the compositor to draw as its own quad layer,
@@ -83,6 +91,8 @@ pub enum LayerDraw {
         pose: (Vec3, Quat),
         size: Vec2,
     },
+    /// The pointer's dot, facing out of the panel it is on.
+    Dot { pose: (Vec3, Quat), size: Vec2 },
 }
 
 /// What to draw and do this frame.
@@ -134,16 +144,19 @@ const PERF_LAYER: u64 = 9;
 /// The panels with a strip of keys beside them that scroll their lists
 /// hands-free, and the strips' first quad layer.
 const SCROLLED: [usize; 3] = [MAIN, ADJUST, TRACKS];
+
+/// How often the battery is read: it changes by a percent in minutes.
+const BATTERY_EVERY: Duration = Duration::from_secs(30);
 const SCROLL_LAYER: u64 = PERF_LAYER + 1;
+/// How much nearer (metres) a panel drawn under another must get before it
+/// is drawn over it instead (see `App::compose`).
+const LAYER_ORDER_SLACK: f32 = 0.1;
 /// A scroll strip's width in points: two keys and the room round them (see
 /// `ui::widgets::scroll_strip`).
 const SCROLL_STRIP_PTS: f32 = 120.0;
 /// The performance overlay's place when routing input: after the panels that
 /// take it, which the toast doesn't.
 const PERF: usize = TOAST;
-/// Metres away: far enough to sit beside the picture rather than fill the view,
-/// and just nearer than the library panel, so it shows over that.
-const PERF_DISTANCE: f32 = 1.45;
 const PERF_WIDTH_M: f32 = 0.47;
 /// How far below where you face the browse panel sits, degrees: what is in
 /// front of you is a little below eye level (the panel's top bar, Quit
@@ -155,6 +168,9 @@ const BELOW_DEG: f32 = 7.0;
 /// server that never sends a frame (a live transcode it can't keep up with)
 /// would otherwise leave "Opening …" up for good.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a video opens with the controls hidden before a toast says so;
+/// a quicker one shows nothing.
+const SLOW_OPEN: Duration = Duration::from_millis(500);
 
 /// How often settings that couldn't be saved are tried again.
 const SETTINGS_RETRY: Duration = Duration::from_secs(10);
@@ -224,6 +240,8 @@ pub struct App {
     perf_monitor: Option<crate::perf::Monitor>,
     perf_readings: Option<crate::perf::Readings>,
     perf_shown: ui::perf::Overlay,
+    /// The panels' quad layers last frame, back to front.
+    layer_order: Vec<u64>,
     sub_key: String,
     sub_textures: Vec<egui::TextureHandle>,
     /// The subtitle panel holds a 3D video's pictures, an eye's on each half.
@@ -238,6 +256,10 @@ pub struct App {
     /// They are on the picture.
     styled_shown: bool,
     pointer: Pointer,
+    aim_steady: crate::stabilize::AimStabilizer,
+    /// The headset's battery, beside the clocks, and when to read it next.
+    pub battery: Option<crate::battery::Battery>,
+    pub battery_due: Instant,
     head_pointer: hands_free::HeadPointer,
     evdev: Option<crate::evdev::EvdevReader>,
     injected_km: Vec<crate::evdev::KmEvent>,
@@ -249,9 +271,15 @@ pub struct App {
     pub playback: Option<Playback>,
     open_seq: u64,
     reopen_tracks: bool,
+    /// `open_seq` of an open to try the hardware decoder again, which says
+    /// so once it plays in hardware.
+    hardware_retry_open: Option<u64>,
     subtitle_search: subtitle_search::Service,
     /// When the video being opened was asked for.
     open_started: Instant,
+    /// The video being opened replaces one watched with the controls
+    /// hidden, so they stay hidden.
+    open_hidden: bool,
     jobs: Jobs<Job>,
     folder_play_all: Option<FolderPlayAll>,
     anchor: Option<Mat4>,
@@ -265,6 +293,24 @@ pub struct App {
     controls: crate::controls::Controls,
     /// Yaw/pitch when a dome drag began.
     drag_start: Option<(f32, f32)>,
+    /// A flat screen's yaw and height when a move began.
+    move_start: Option<(f32, f32)>,
+    /// A flat screen's corner held by a grip, resizing it.
+    screen_resize: Option<ScreenResize>,
+    /// The bracket to show at a flat screen's corner: its pose, shape,
+    /// corner and whether it is held (see `corner_bracket`).
+    corner_cue: Option<(Mat4, Vec3, Vec2, bool)>,
+    /// The corner the laser was near last frame, to tick as it comes onto one.
+    corner_hover: Option<Vec2>,
+    /// The aurora's floor round a flat screen, which it stays above.
+    floor_shown: Option<f32>,
+    /// Where the aurora's floor is centred and which way its tiles run:
+    /// where you stood and faced at the last recenter, level.
+    surroundings: Option<(Vec3, Quat)>,
+    /// The aurora's house lights round the open video (see `lights_at`).
+    aurora_lights: f32,
+    /// The flat screen as last drawn (see [`Renderer::screen_shape`]).
+    screen_shape: Option<Vec3>,
     panel_drag: Option<PanelDrag>,
     /// Where the adjust panel was placed from when the trigger went down on
     /// it (see `place_panels`).
@@ -302,14 +348,32 @@ pub struct App {
     restart: bool,
 }
 
-/// A panel held by a grip: which panel and hand, and the hand's aim angles
-/// and the panel's offset when it was grabbed.
+/// A panel held by a grip: which panel and hand, and where the hand pointed
+/// and the panel was (turn, tilt and height) when this way of moving it
+/// began.
 #[derive(Clone, Copy)]
 struct PanelDrag {
     panel: usize,
     hand: usize,
+    /// Tilting it to face you as it goes (grip and trigger) rather than
+    /// moving it straight (the grip alone).
+    tilts: bool,
     start: (f32, f32),
     from: [f32; 2],
+    raised: f32,
+    steady: crate::controls::Steady,
+}
+
+/// A flat screen's corner held by a grip: which hand and corner (x and y
+/// each 1 or -1), where the hand pointed when it took hold, and the width
+/// the screen had then.
+#[derive(Clone, Copy)]
+struct ScreenResize {
+    hand: usize,
+    corner: Vec2,
+    start: (f32, f32),
+    from: f32,
+    steady: crate::controls::Steady,
 }
 
 fn panel(px: [u32; 2], width_m: f32, ppp: f32) -> Panel {
@@ -432,6 +496,7 @@ impl App {
             perf_monitor: None,
             perf_readings: None,
             perf_shown: Default::default(),
+            layer_order: Vec::new(),
             sub_key: String::new(),
             sub_textures: Vec::new(),
             subs_split: false,
@@ -441,6 +506,9 @@ impl App {
             styled_for: None,
             styled_shown: false,
             pointer: Pointer::default(),
+            aim_steady: Default::default(),
+            battery: crate::battery::read(),
+            battery_due: Instant::now() + BATTERY_EVERY,
             head_pointer: hands_free::HeadPointer::default(),
             evdev: None,
             injected_km: Vec::new(),
@@ -450,8 +518,10 @@ impl App {
             playback: None,
             open_seq: 0,
             reopen_tracks: false,
+            hardware_retry_open: None,
             subtitle_search,
             open_started: Instant::now(),
+            open_hidden: false,
             jobs: Jobs::new(),
             folder_play_all: None,
             anchor: None,
@@ -463,6 +533,14 @@ impl App {
             activity_aim: [None; 2],
             controls: Default::default(),
             drag_start: None,
+            move_start: None,
+            screen_resize: None,
+            corner_cue: None,
+            corner_hover: None,
+            floor_shown: None,
+            surroundings: None,
+            aurora_lights: 1.0,
+            screen_shape: None,
             panel_drag: None,
             adjust_hold: None,
             offsets: Default::default(),

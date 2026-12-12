@@ -1,0 +1,9 @@
+{
+  "kind": "feat",
+  "en": "A Jellyfin server's Folders library, which you turn on in Jellyfin's dashboard, now shows its videos: it opens as other network folders do, a folder at a time, as they are on the server.",
+  "de": "Die Ordner-Bibliothek eines Jellyfin-Servers, die Sie im Dashboard von Jellyfin einschalten, zeigt jetzt ihre Videos: Sie öffnet sich wie andere Netzwerkordner, Ordner für Ordner, so wie sie auf dem Server liegen.",
+  "es": "La biblioteca Carpetas de un servidor Jellyfin, que se activa en el panel de control de Jellyfin, ya muestra sus vídeos: se abre como las demás carpetas de red, carpeta a carpeta, tal como están en el servidor.",
+  "fr": "La bibliothèque Dossiers d’un serveur Jellyfin, à activer dans le tableau de bord de Jellyfin, affiche désormais ses vidéos : elle s’ouvre comme les autres dossiers réseau, dossier par dossier, tels qu’ils sont sur le serveur.",
+  "ja": "Jellyfin サーバーの「フォルダー」ライブラリ（Jellyfin のダッシュボードで有効にします）に映像が表示されるようになりました。ほかのネットワークフォルダーと同じように、サーバー上の構成のままフォルダーごとに開きます。",
+  "zh-CN": "Jellyfin 服务器的“文件夹”媒体库（在 Jellyfin 的控制台中开启）现在会显示其中的视频：它像其他网络文件夹一样按服务器上的结构逐个文件夹打开。"
+}

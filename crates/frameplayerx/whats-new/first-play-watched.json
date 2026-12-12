@@ -1,0 +1,9 @@
+{
+  "kind": "fix",
+  "en": "A video from a folder that you watch almost to the end the first time now counts as watched, as it does on later plays.",
+  "de": "Ein Video aus einem Ordner, das Sie beim ersten Mal fast bis zum Ende ansehen, gilt jetzt als gesehen, wie bei späteren Wiedergaben.",
+  "es": "Un vídeo de una carpeta que ves casi hasta el final la primera vez ahora cuenta como visto, igual que en las siguientes reproducciones.",
+  "fr": "Une vidéo d’un dossier regardée presque jusqu’à la fin la première fois compte désormais comme vue, comme lors des lectures suivantes.",
+  "ja": "フォルダー内の映像を初回にほぼ最後まで見た場合も、2回目以降と同じく視聴済みになるようになりました。",
+  "zh-CN": "首次播放文件夹中的视频时，看到接近结尾也会像之后的播放一样算作已看过。"
+}

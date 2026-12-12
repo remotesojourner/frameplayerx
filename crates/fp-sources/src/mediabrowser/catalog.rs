@@ -535,15 +535,16 @@ pub(crate) fn parse_page(v: &Value, base: &str) -> MbPage {
     }
 }
 
+/// Whether a library of this kind (`CollectionType`) can hold video.
+pub(crate) fn holds_video(collection_type: Option<&str>) -> bool {
+    collection_type.is_none_or(|t| !NOT_VIDEO.contains(&t))
+}
+
 /// The user's libraries that hold video.
 pub(crate) fn video_libraries(items: Vec<MbItem>) -> Vec<MbItem> {
     items
         .into_iter()
-        .filter(|i| {
-            i.collection_type
-                .as_deref()
-                .is_none_or(|t| !NOT_VIDEO.contains(&t))
-        })
+        .filter(|i| holds_video(i.collection_type.as_deref()))
         .map(|mut i| {
             i.kind = MbKind::Library;
             i

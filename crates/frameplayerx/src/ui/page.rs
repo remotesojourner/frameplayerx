@@ -1058,21 +1058,32 @@ pub fn card(ui: &mut egui::Ui, thumbs: &mut Thumbs, c: &Card) -> CardResponse {
         title = format!("{}  {title}", icons::HEART);
     }
     let room = rect.width() - if c.more { 40.0 } else { 4.0 };
-    let line = |text: String, font: egui::FontId, color: Color32| {
+    let line = |text: String, font: egui::FontId, color: Color32, ellipsis: Option<char>| {
         let mut job =
             egui::text::LayoutJob::single_section(text, egui::TextFormat::simple(font, color));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        job.wrap = egui::text::TextWrapping {
+            overflow_character: ellipsis,
+            ..egui::text::TextWrapping::truncate_at_width(room)
+        };
         ui.fonts(|f| f.layout_job(job))
     };
-    let title = line(title, theme::font(Weight::SemiBold, 16.0), title_color);
+    // Cut short without "…", which beside the "⋯" read as a second one.
+    let title = line(
+        title,
+        theme::font(Weight::SemiBold, 16.0),
+        title_color,
+        None,
+    );
     let cut = title.elided.then_some(c.title);
     let facts = line(
         c.facts.to_string(),
         theme::font(Weight::Regular, 14.0),
         theme::TEXT_2,
+        Some('…'),
     );
+    let title_at = egui::Rect::from_min_size(egui::pos2(rect.left() + 2.0, text_top), title.size());
     let painter = ui.painter();
-    painter.galley(egui::pos2(rect.left() + 2.0, text_top), title, title_color);
+    painter.galley(title_at.min, title, title_color);
     painter.galley(
         egui::pos2(rect.left() + 2.0, text_top + 24.0),
         facts,
@@ -1090,21 +1101,34 @@ pub fn card(ui: &mut egui::Ui, thumbs: &mut Thumbs, c: &Card) -> CardResponse {
             egui::CornerRadius::same(10),
             Color32::from_white_alpha((m * 14.0) as u8),
         );
+        let dots_at = egui::pos2(rect.right() - 18.0, text_top + 14.0);
         painter.text(
-            egui::pos2(rect.right() - 18.0, text_top + 14.0),
+            dots_at,
             Align2::CENTER_CENTER,
             icons::DOTS_THREE,
             theme::icon(24.0),
             theme::TEXT_2.lerp_to_gamma(Color32::WHITE, m.max(t * 0.6)),
         );
-        more_clicked = match cut {
-            Some(title) => more_resp.tip(&format!("{title}\n{}", tr!("jf-details"))),
-            None => more_resp.tip(tr!("jf-details")),
+        // The whole strip opens the details, but its tip is for the part
+        // pointed at, and stands over it: the dots say so, a title cut
+        // short shows whole.
+        let dots = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - 40.0, text_area.top()),
+            text_area.max,
+        );
+        let on_dots = more_resp.hover_pos().is_some_and(|p| dots.contains(p));
+        more_clicked = match (on_dots, cut) {
+            (true, _) => more_resp.tip_over(
+                tr!("jf-details"),
+                egui::Rect::from_center_size(dots_at, Vec2::splat(28.0)),
+            ),
+            (false, Some(title)) => more_resp.tip_over(title, title_at),
+            (false, None) => more_resp,
         }
         .clicked();
     } else if let Some(title) = cut {
         ui.interact(text_area, resp.id.with("title"), Sense::hover())
-            .tip(title);
+            .tip_over(title, title_at);
     }
     let mut action_clicked = false;
     if let Some((icon, tip)) = action {

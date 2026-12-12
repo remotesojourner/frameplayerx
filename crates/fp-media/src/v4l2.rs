@@ -1232,6 +1232,7 @@ pub(crate) fn refused(
             programs: holders.iter().map(|p| p.name.clone()).collect(),
             recording_blocks: steam_encoder > 0
                 && fits_beside(stream, primer, sessions - steam_encoder),
+            nobody_else: false,
         },
     )
 }
@@ -2507,6 +2508,20 @@ mod linux {
             }
         }
 
+        /// The other programs with the driver's decoder or encoder open.
+        fn holders(&self) -> Vec<Holder> {
+            session_holders(
+                &std::fs::canonicalize(&self.device).unwrap_or_default(),
+                &std::fs::canonicalize("/dev/video-enc0").unwrap_or_default(),
+            )
+        }
+
+        /// The names of the other programs with the driver's decoder or
+        /// encoder open now.
+        pub(crate) fn other_programs(&self) -> Vec<String> {
+            self.holders().into_iter().map(|h| h.name).collect()
+        }
+
         /// [`refused`], with who holds the driver, logging the driver's error.
         fn busy(
             &self,
@@ -2514,10 +2529,7 @@ mod linux {
             primer: Option<(u32, u32)>,
             e: &std::io::Error,
         ) -> Error {
-            let holders = session_holders(
-                &std::fs::canonicalize(&self.device).unwrap_or_default(),
-                &std::fs::canonicalize("/dev/video-enc0").unwrap_or_default(),
-            );
+            let holders = self.holders();
             let refused = refused(
                 self.stream_size,
                 self.pixelformat == Q10C,

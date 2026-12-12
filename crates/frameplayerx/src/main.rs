@@ -10,6 +10,7 @@
 #[macro_use]
 mod i18n;
 mod app;
+mod battery;
 mod bindings;
 mod clock;
 mod controls;
@@ -18,6 +19,7 @@ mod downloads;
 mod drives;
 mod evdev;
 mod folder_playback;
+mod gaze;
 mod hands_free;
 mod image_cache;
 mod jobs;
@@ -36,6 +38,7 @@ mod services;
 mod settings;
 mod shuffle;
 mod skips;
+mod stabilize;
 mod styled_subtitles;
 mod subtitles;
 mod trickplay;
@@ -378,6 +381,29 @@ fn ray_picture(active: bool) -> Vec<u8> {
     px
 }
 
+/// Quad layer key and size of the pointer's dot.
+const DOT_LAYER: u64 = 102;
+const DOT_PX: u32 = 32;
+
+/// The pointer's dot: white in a faint dark ring, as panels draw it (5 of
+/// its 7 points of radius white). Premultiplied.
+fn dot_picture() -> Vec<u8> {
+    let r_out = DOT_PX as f32 / 2.0;
+    let r_in = r_out * 5.0 / 7.0;
+    let mut px = Vec::with_capacity((DOT_PX * DOT_PX * 4) as usize);
+    for y in 0..DOT_PX {
+        for x in 0..DOT_PX {
+            let d = (x as f32 + 0.5 - r_out).hypot(y as f32 + 0.5 - r_out);
+            let ring = (r_out - d + 0.5).clamp(0.0, 1.0) * 110.0 / 255.0;
+            let white = (r_in - d + 0.5).clamp(0.0, 1.0);
+            let alpha = white + ring * (1.0 - white);
+            let c = (255.0 * white).round() as u8;
+            px.extend([c, c, c, (255.0 * alpha).round() as u8]);
+        }
+    }
+    px
+}
+
 /// How long shutdown may take once the session has ended.
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
@@ -488,8 +514,10 @@ fn run_xr(args: &Args) -> Result<(), Error> {
     // The refresh rate, resolution and foveation in use.
     let mut display: Option<fp_core::display::Display> = None;
     // Each frame's gaze angle from where the head faces, when eye tracking
-    // gave one.
+    // gave one, and how many of those it tracked and were set aside.
     let mut gaze_deg: Vec<f32> = Vec::new();
+    let (mut gaze_tracked, mut gaze_set_aside) = (0usize, 0usize);
+    let mut gaze_check = gaze::GazeCheck::default();
     let layers = session.supports_quad_layers();
     log::info!(
         "UI as compositor quad layers: {}",
@@ -516,12 +544,17 @@ fn run_xr(args: &Args) -> Result<(), Error> {
         let recentred = session.recentred_by(frame.state.predicted_display_time);
         let work = Instant::now();
         let input = session.input(frame.state.predicted_display_time);
-        if let (Some((_, gaze)), Some((_, head))) = (input.gaze, frame.head) {
-            let ahead = head * glam::Vec3::NEG_Z;
-            gaze_deg.push((gaze * glam::Vec3::NEG_Z).angle_between(ahead).to_degrees());
-        }
         let dt = last.elapsed().as_secs_f32().min(0.1);
         last = Instant::now();
+        let read = input.gaze.map(|(_, q)| q * glam::Vec3::NEG_Z);
+        let ahead = frame.head.map(|(_, q)| q * glam::Vec3::NEG_Z);
+        // What foveated rendering and comfort focus follow (see `gaze`).
+        let gaze = gaze_check.check(read, ahead, dt);
+        if let (Some(read), Some(ahead)) = (read, ahead) {
+            gaze_deg.push(read.angle_between(ahead).to_degrees());
+            gaze_tracked += input.gaze_tracked as usize;
+            gaze_set_aside += gaze.is_none() as usize;
+        }
         renderer.begin_frame()?;
         gpu_ms.push(renderer.gpu_times());
         let out = app.frame(
@@ -540,6 +573,7 @@ fn run_xr(args: &Args) -> Result<(), Error> {
                     .map(|ns| 1e9 / ns as f32),
                 recentred,
                 unfocused: !session.is_focused(),
+                floor: session.floor(),
             },
         );
         frames += 1;
@@ -550,7 +584,7 @@ fn run_xr(args: &Args) -> Result<(), Error> {
         }
         let mut submits = Vec::new();
         if let Some(eyes) = frame.eyes {
-            renderer.set_gaze(input.gaze.map(|(_, q)| q * glam::Vec3::NEG_Z));
+            renderer.set_gaze(gaze);
             if renderer.prepare(session.extent, &eyes, &out.video, &out.quads)?
                 && session.can_reuse_eyes()
             {
@@ -597,6 +631,18 @@ fn run_xr(args: &Args) -> Result<(), Error> {
                         })?;
                         submits.push(QuadSubmit { key, pose, size });
                     }
+                    LayerDraw::Dot { pose, size } => {
+                        session.static_quad_layer(DOT_LAYER, DOT_PX, DOT_PX, |image| {
+                            renderer
+                                .upload_rgba(image, DOT_PX, DOT_PX, &dot_picture())
+                                .map_err(|e| e.to_string())
+                        })?;
+                        submits.push(QuadSubmit {
+                            key: DOT_LAYER,
+                            pose,
+                            size,
+                        });
+                    }
                 }
             }
         }
@@ -641,14 +687,18 @@ fn run_xr(args: &Args) -> Result<(), Error> {
             if !gaze_deg.is_empty() {
                 gaze_deg.sort_by(f32::total_cmp);
                 let at = |q: f32| gaze_deg[((gaze_deg.len() - 1) as f32 * q) as usize];
+                let n = gaze_deg.len();
                 log::info!(
-                    "eye gaze in {}% of frames, from where the head faces: median {:.0}°, 95% {:.0}°, max {:.0}°",
-                    100 * gaze_deg.len() / frame_ms.len(),
+                    "eye gaze in {}% of frames, from where the head faces: median {:.0}°, 95% {:.0}°, max {:.0}°; tracked {}%, set aside {}%",
+                    100 * n / frame_ms.len(),
                     at(0.5),
                     at(0.95),
-                    at(1.0)
+                    at(1.0),
+                    100 * gaze_tracked / n,
+                    100 * gaze_set_aside / n
                 );
                 gaze_deg.clear();
+                (gaze_tracked, gaze_set_aside) = (0, 0);
             }
             if let Some(pb) = &app.playback {
                 let st = pb.player.stats();

@@ -244,9 +244,16 @@ pub fn apply(ctx: &egui::Context) {
     s.icon_spacing = 10.0;
     s.menu_margin = egui::Margin::same(10);
     s.window_margin = egui::Margin::same(16);
-    s.scroll.bar_width = 8.0;
+    // Wide enough to take a press from a laser, which a trigger pull alone
+    // moves about 15 points; a thin line until pointed at. Its strip is
+    // kept clear, so a press there is the bar's and never a list's drag.
+    s.scroll.bar_width = 24.0;
     s.scroll.floating = true;
-    s.scroll.floating_allocated_width = 0.0;
+    s.scroll.floating_allocated_width = s.scroll.bar_width;
+    // The handle takes the widget fills below, grey-blue and the accent while
+    // held; in the text colours a widened bar was a white slab.
+    s.scroll.foreground_color = false;
+    s.scroll.active_handle_opacity = 1.0;
     style.interaction.tooltip_delay = 0.5;
     // Only text boxes select text: labels are for reading and pointing past.
     style.interaction.selectable_labels = false;
@@ -287,11 +294,11 @@ fn visuals() -> Visuals {
     w.noninteractive.weak_bg_fill = SURFACE;
     w.noninteractive.bg_stroke = Stroke::new(1.0_f32, STROKE);
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(214, 220, 228));
-    w.inactive.bg_fill = SURFACE_3;
+    w.inactive.bg_fill = TEXT_3;
     w.inactive.weak_bg_fill = SURFACE_2;
     w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.5_f32, TEXT);
-    w.hovered.bg_fill = SURFACE_3;
+    w.hovered.bg_fill = TEXT_2;
     w.hovered.weak_bg_fill = SURFACE_3;
     w.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_white_alpha(70));
     w.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);

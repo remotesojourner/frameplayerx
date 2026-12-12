@@ -146,11 +146,18 @@ impl App {
                     .iter_mut()
                     .filter(|e| e.kind == fp_core::source::EntryKind::Video)
                 {
-                    if let Ok(Some(r)) = lib.get_by_location(&entry.location)
-                        && (r.partly_watched() || entry.thumbnail_url.is_none())
+                    let Ok(Some(r)) = lib.get_by_location(&entry.location) else {
+                        continue;
+                    };
+                    if (r.partly_watched() || entry.thumbnail_url.is_none())
                         && let Some(p) = r.picture()
                     {
                         entry.thumbnail_url = Some(p);
+                    }
+                    // How far this headset got, where the source keeps none.
+                    if entry.progress.is_none() {
+                        entry.progress = r.progress().map(|p| p as f32);
+                        entry.played = r.play_count > 0;
                     }
                 }
                 e
