@@ -103,6 +103,7 @@ struct Sim {
     width: u32,
     height: u32,
     ssaa: u32,
+    load_due: Option<Instant>,
     hfov_deg: f32,
     shift_y: f32,
     centered_eye: bool,
@@ -218,6 +219,8 @@ impl Sim {
             log::warn!("set_video: {e}");
             let _ = self.renderer.set_video(None);
         }
+        self.renderer
+            .set_upcoming(std::mem::take(&mut out.upcoming));
         let proj = projection(self.camera_fov(), 0.05, 200.0);
         let ipd = if self.centered_eye { 0.0 } else { IPD };
         let right = self.head * Vec3::X * (ipd / 2.0);
@@ -236,7 +239,8 @@ impl Sim {
         let can_reuse = self
             .renderer
             .prepare(targets[0].extent, &eyes, &out.video, &out.quads)?;
-        if can_reuse && self.eyes_drawn {
+        let load = std::env::var_os("FPX_LOAD").is_some();
+        if can_reuse && self.eyes_drawn && !load {
             self.renderer.reuse_eyes();
         } else {
             self.renderer.record_eyes(&targets)?;
@@ -378,7 +382,14 @@ impl Sim {
                     if self.step()? {
                         return Ok(true);
                     }
-                    std::thread::sleep(Duration::from_millis(11));
+                    if std::env::var_os("FPX_LOAD").is_some() {
+                        let now = Instant::now();
+                        let due = *self.load_due.get_or_insert(now);
+                        std::thread::sleep(due.saturating_duration_since(now));
+                        self.load_due = Some(due.max(now) + Duration::from_micros(8333));
+                    } else {
+                        std::thread::sleep(Duration::from_millis(11));
+                    }
                 }
             }
             Some("wait-playing") => {
@@ -1939,6 +1950,7 @@ pub fn run(args: &Args, out: &Path) -> Result<(), Error> {
         width: size,
         height: size,
         ssaa: 1,
+        load_due: None,
         hfov_deg: 100.0,
         shift_y: 0.0,
         centered_eye: false,

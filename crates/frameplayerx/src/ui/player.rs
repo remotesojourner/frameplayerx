@@ -1804,6 +1804,9 @@ fn presets_list(
     }
 }
 
+/// How deep a 2D video shown in 3D is to start with.
+const DEPTH_3D: f32 = 0.6;
+
 /// Format tab: the format list, the eye order, and a fisheye's lens with
 /// the presets (which it can add to).
 fn format_tab(
@@ -1860,6 +1863,39 @@ fn format_tab(
                     interlaced: Some(on),
                     ..pb.format
                 })));
+            }
+        });
+    }
+    let up_to_4k = pb
+        .player
+        .info()
+        .video_stream()
+        .is_some_and(|v| v.width * v.height <= 4096 * 2304);
+    if pb.format.projection == Projection::Flat && !stereo && up_to_4k {
+        ui.add_space(6.0);
+        widgets::section_label(ui, "3D from 2D (experiment)");
+        widgets::rows(ui, |r| {
+            let mut on = s.depth_3d > 0.0;
+            if r.switch(
+                "Show in 3D",
+                Some("Guesses how far away things are as the video plays. Best with films up to 30 frames a second."),
+                &mut on,
+            ) {
+                s.depth_3d = if on { DEPTH_3D } else { 0.0 };
+            }
+            if on {
+                let mut v = s.depth_3d * 100.0;
+                if r.slider(
+                    "Depth",
+                    None,
+                    &mut v,
+                    10.0..=150.0,
+                    DEPTH_3D * 100.0,
+                    "%",
+                    0,
+                ) {
+                    s.depth_3d = v / 100.0;
+                }
             }
         });
     }

@@ -600,7 +600,7 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
         renderer.begin_frame()?;
         session.release_quads(|frame| renderer.finished(frame))?;
         gpu_ms.push(renderer.gpu_times());
-        let out = app.frame(
+        let mut out = app.frame(
             &mut renderer,
             FrameInput {
                 time: start.elapsed().as_secs_f64(),
@@ -626,6 +626,7 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
             log::warn!("set_video: {e}");
             let _ = renderer.set_video(None);
         }
+        renderer.set_upcoming(std::mem::take(&mut out.upcoming));
         let mut submits = Vec::new();
         if let Some(eyes) = frame.eyes {
             renderer.set_gaze(gaze);

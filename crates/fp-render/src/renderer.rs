@@ -36,6 +36,8 @@ const SLOTS: usize = 2;
 pub(crate) const SUBTITLES_BINDING: u32 = 14;
 /// The aurora's panorama ([`crate::sky`]), past the subtitles.
 pub(crate) const SKY_BINDING: u32 = 15;
+/// Binding of the depth's shifts, past the aurora.
+pub(crate) const SHIFTS_BINDING: u32 = 16;
 
 /// How far an eye may move, in metres, before its picture is drawn again:
 /// the runtime turns a picture it shows again to follow the head, but
@@ -64,6 +66,8 @@ struct Planned {
     glow_eyes: Option<[vk::Pipeline; 2]>,
     measure: Option<f32>,
     measure_glow: bool,
+    /// The frame to draw for the depth model.
+    want_depth: Option<crate::depth3d::Want>,
     want_focus: bool,
     tp10: bool,
     sets: Vec<(vk::DescriptorSet, Option<usize>)>,
@@ -423,6 +427,10 @@ struct Slot {
     uniform: Buffer,
     scene_set: vk::DescriptorSet,
     scene_set_dirty: bool,
+    /// The same for a frame still waiting to be shown, drawn for its depth,
+    /// and the decoder buffer it is read in.
+    ahead_set: vk::DescriptorSet,
+    ahead_bound: Option<u64>,
     /// The video image set (index, generation) the scene set points at.
     video_bound: Option<(usize, u64)>,
     /// Or the NV12 decoder buffer it points at, read in place
@@ -536,6 +544,9 @@ pub struct Renderer {
     /// The video frame shown ([`fp_media::VideoFrame::id`]).
     shown_frame: Option<u64>,
     glow: crate::glow::Glow,
+    depth3d: crate::depth3d::Depth3d,
+    /// When the frame shown is due ([`fp_media::VideoFrame::pts`]).
+    shown_pts: f64,
     crop: crate::crop::Crop,
     /// The aurora round a flat screen; none where it couldn't be made.
     sky: Option<crate::sky::Sky>,
@@ -625,6 +636,7 @@ impl Renderer {
                     (4, vk::DescriptorType::SAMPLED_IMAGE),
                     (SUBTITLES_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
                     (SKY_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
+                    (SHIFTS_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
                 ],
             )?;
             let scene_pl = pipeline::layout(&gpu, &[scene_layout], 4)?;
@@ -780,6 +792,8 @@ impl Renderer {
                 focus_drawn: [None; SLOTS],
                 shown_frame: None,
                 glow: Default::default(),
+                depth3d: Default::default(),
+                shown_pts: 0.0,
                 crop: Default::default(),
                 sky: None,
                 screen_shape: None,
@@ -1020,14 +1034,15 @@ impl Renderer {
                     None,
                 )
                 .ctx("fence")?;
-            let layouts = [self.scene_layout];
-            let scene_set = d
+            let layouts = [self.scene_layout; 2];
+            let sets = d
                 .allocate_descriptor_sets(
                     &vk::DescriptorSetAllocateInfo::default()
                         .descriptor_pool(self.dpool)
                         .set_layouts(&layouts),
                 )
-                .ctx("scene descriptor set")?[0];
+                .ctx("scene descriptor sets")?;
+            let (scene_set, ahead_set) = (sets[0], sets[1]);
             let uniform = Buffer::new(
                 &self.gpu,
                 size_of::<SceneParams>() as u64,
@@ -1044,6 +1059,8 @@ impl Renderer {
                 frame: 0,
                 uniform,
                 scene_set,
+                ahead_set,
+                ahead_bound: None,
                 scene_set_dirty: true,
                 video_bound: None,
                 shared_bound: None,
@@ -1293,6 +1310,7 @@ impl Renderer {
         if let Some(bars) = self.glow.read(self.current) {
             self.crop.measured(bars);
         }
+        self.depth3d.read(self.current);
         if let Some(t) = self.timer.as_mut() {
             // Read before `begin` resets the queries for this frame.
             self.gpu_times = t.read(&self.gpu, self.current);
@@ -1348,6 +1366,7 @@ impl Renderer {
 
     fn show_video(&mut self, frame: Option<&Arc<VideoFrame>>) -> Result<()> {
         self.shown_frame = frame.map(|f| f.id);
+        self.shown_pts = frame.map_or(0.0, |f| f.pts);
         let Some(f) = frame else {
             let slot = &mut self.slots[self.current];
             if slot.has_video {
@@ -1631,6 +1650,7 @@ impl Renderer {
     /// still on their way.
     fn forget_scene(&mut self) {
         self.glow.reset();
+        self.depth3d.reset();
         self.crop.reset();
         self.scene_of = None;
         self.forget_measured();
@@ -1997,7 +2017,16 @@ impl Renderer {
             }
             (None, None) => vec![dummy; 3],
         };
-        let slot = &mut self.slots[self.current];
+        let set = self.slots[self.current].scene_set;
+        self.write_scene_set(set, &views);
+        self.slots[self.current].scene_set_dirty = false;
+    }
+
+    /// Points `set`, one of this slot's, at a video's planes `views` and what
+    /// every eye pass reads.
+    fn write_scene_set(&self, set: vk::DescriptorSet, views: &[vk::ImageView]) {
+        let dummy = self.dummy.views[0];
+        let slot = &self.slots[self.current];
         let ubo = [vk::DescriptorBufferInfo::default()
             .buffer(slot.uniform.buffer)
             .range(vk::WHOLE_SIZE)];
@@ -2016,24 +2045,32 @@ impl Renderer {
         let sky = [vk::DescriptorImageInfo::default()
             .image_view(self.sky.as_ref().map_or(dummy, crate::sky::Sky::view))
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let shifts = [vk::DescriptorImageInfo::default()
+            .image_view(self.depth3d.view(self.current).unwrap_or(dummy))
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let mut writes = vec![
             vk::WriteDescriptorSet::default()
-                .dst_set(slot.scene_set)
+                .dst_set(set)
+                .dst_binding(SHIFTS_BINDING)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&shifts),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
                 .dst_binding(SUBTITLES_BINDING)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(&subtitles),
             vk::WriteDescriptorSet::default()
-                .dst_set(slot.scene_set)
+                .dst_set(set)
                 .dst_binding(SKY_BINDING)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(&sky),
             vk::WriteDescriptorSet::default()
-                .dst_set(slot.scene_set)
+                .dst_set(set)
                 .dst_binding(0)
                 .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                 .buffer_info(&ubo),
             vk::WriteDescriptorSet::default()
-                .dst_set(slot.scene_set)
+                .dst_set(set)
                 .dst_binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(&samplers),
@@ -2041,7 +2078,7 @@ impl Renderer {
         for (i, info) in images.iter().enumerate() {
             writes.push(
                 vk::WriteDescriptorSet::default()
-                    .dst_set(slot.scene_set)
+                    .dst_set(set)
                     .dst_binding(2 + i as u32)
                     .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                     .image_info(info),
@@ -2050,7 +2087,6 @@ impl Renderer {
         // SAFETY: the set is not in use by any pending submission (the slot's
         // fence was waited on in begin_frame).
         unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
-        slot.scene_set_dirty = false;
     }
 
     /// Lays `subtitles` over a flat picture from the next [`Renderer::draw`]
@@ -2212,6 +2248,7 @@ impl Renderer {
             cinema.room.fail();
             video.cinema = None;
         }
+        let in_depth = self.step_depth(&video);
         self.update_scene_set();
         let vp = eyes.map(|e| e.proj * e.view);
         let inv = vp.map(|m| m.inverse());
@@ -2281,6 +2318,14 @@ impl Renderer {
             (p.fill.z, p.fill.w) = (depth[0], depth[1]);
         }
         p.hdr = params::hdr_levels(&p, self.hdr_peak.peak_nits());
+        let want_depth = in_depth.then(|| {
+            let eye = |e: &EyeView| e.view.inverse().w_axis.truncate();
+            let between = (eye(&eyes[0]) + eye(&eyes[1])) * 0.5;
+            let screen = video.screen_pose.w_axis.truncate();
+            self.depth3d.apply(&mut p, between.distance(screen));
+            self.depth3d.due(now)
+        });
+        let want_depth = want_depth.flatten();
         // Screen glow, round a flat screen on an opaque background: not in a
         // cinema, nor over passthrough or a chroma key. Its measurements
         // also find the bars a flat video's crop takes.
@@ -2390,13 +2435,9 @@ impl Renderer {
                     .sky
                     .as_ref()
                     .map_or(self.dummy.views[0], crate::sky::Sky::view);
-                t.write(
-                    slot_idx,
-                    &p,
-                    pic,
-                    subtitles.unwrap_or(self.dummy.views[0]),
-                    sky,
-                );
+                let dummy = self.dummy.views[0];
+                let shifts = self.depth3d.view(slot_idx).unwrap_or(dummy);
+                t.write(slot_idx, &p, pic, [subtitles.unwrap_or(dummy), sky, shifts]);
             }),
             _ => None,
         }
@@ -2496,6 +2537,7 @@ impl Renderer {
             glow_eyes,
             measure,
             measure_glow,
+            want_depth,
             want_focus,
             tp10,
             sets,
@@ -2519,6 +2561,7 @@ impl Renderer {
         if plan.measure_glow {
             self.record_glow(self.current, plan.tp10, plan.now);
         }
+        self.record_depth(&plan);
         self.eye_frames.reused += 1;
     }
 
@@ -2529,6 +2572,7 @@ impl Renderer {
         };
         self.stamp(Mark::Eyes);
         let r = self.record_planned(targets, &plan);
+        self.record_depth(&plan);
         self.stamp(Mark::EyesDone);
         self.last_drawn = Some((plan.shows, plan.still));
         // Reusable here, but the runtime had none to show again.
@@ -2790,6 +2834,162 @@ impl Renderer {
             });
     }
 
+    /// Gets the depth of the video frame shown ready where a flat 2D video is
+    /// shown in 3D; false where it isn't.
+    fn step_depth(&mut self, video: &VideoParams) -> bool {
+        let strength = video.settings.depth_3d.clamp(0.0, 2.0);
+        let on = strength > 0.0
+            && video.format.projection == fp_core::format::Projection::Flat
+            && !video.format.stereo.is_stereo()
+            && video.format.alpha_pack_scale().is_none()
+            && !video.settings.chroma_key
+            // Larger ones leave the GPU no time for it.
+            && self.scene_of.is_none_or(|(w, h, _)| w * h <= 4096 * 2304);
+        let slot = &self.slots[self.current];
+        let Some(shown) = self.shown_frame.filter(|_| on && slot.has_video) else {
+            if !on {
+                self.depth3d.turn_off();
+            }
+            return false;
+        };
+        let first = self.depth3d.step(
+            &self.gpu,
+            slot.cmd,
+            self.current,
+            SLOTS,
+            (self.scene_pl, self.tp10_eyes.as_ref().map(|t| t.layout)),
+            strength,
+            (shown, self.shown_pts),
+            std::time::Instant::now(),
+        );
+        if first {
+            self.slots[self.current].scene_set_dirty = true;
+        }
+        true
+    }
+
+    /// Whether 3D from 2D is on, for which [`Self::set_upcoming`] is wanted.
+    pub fn makes_depth(&self) -> bool {
+        self.depth3d.is_on()
+    }
+
+    /// The video frames waiting to be shown, soonest first, so that their
+    /// depth is ready when they are; after [`Self::set_video`]. Those the
+    /// renderer reads as it does the one shown, in the decoder's buffers, are
+    /// used.
+    pub fn set_upcoming(&mut self, frames: Vec<Arc<VideoFrame>>) {
+        let slot = &self.slots[self.current];
+        let like = match (slot.tp10_bound, slot.shared_bound) {
+            (Some((_, desc)), _) | (None, Some((_, desc))) => Some(desc),
+            (None, None) => None,
+        };
+        let frames = frames
+            .into_iter()
+            .filter(|f| {
+                like.is_some_and(|d| {
+                    (d.width, d.height, d.layout) == (f.width, f.height, f.layout)
+                        && f.dovi.is_none()
+                        && f.shared().is_some_and(|p| Some(p.set) == self.shared_set)
+                })
+            })
+            .collect();
+        self.depth3d.set_upcoming(frames);
+    }
+
+    /// Draws the frame `plan` wants the depth of for the model, with the eye
+    /// passes' layouts; one still waiting to be shown with bindings of its
+    /// own.
+    fn record_depth(&mut self, plan: &Planned) {
+        let Some(want) = &plan.want_depth else {
+            return;
+        };
+        let slot_idx = self.current;
+        let mut set = self.slots[slot_idx].scene_set;
+        let mut tp10_slot = slot_idx;
+        if let Some(f) = &want.ahead {
+            match self.bind_ahead(f, &plan.p) {
+                Ok(()) => {
+                    set = self.slots[slot_idx].ahead_set;
+                    tp10_slot += SLOTS;
+                }
+                Err(e) => {
+                    log::debug!("no depth of a waiting frame: {e}");
+                    return;
+                }
+            }
+        }
+        let cmd = self.slots[slot_idx].cmd;
+        let (gpu, scene_pl) = (&self.gpu, self.scene_pl);
+        let tp10_eyes = self.tp10_eyes.as_ref().filter(|_| plan.tp10);
+        self.depth3d.record(
+            gpu,
+            cmd,
+            slot_idx,
+            want,
+            plan.tp10,
+            |pipe| match tp10_eyes {
+                Some(t) => t.bind_with(gpu, cmd, tp10_slot, pipe),
+                // SAFETY: as in `record_glow`; a waiting frame's set was
+                // written by `bind_ahead`.
+                None => unsafe {
+                    let d = &gpu.device;
+                    d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipe);
+                    d.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        scene_pl,
+                        0,
+                        &[set],
+                        &[],
+                    );
+                },
+            },
+        );
+    }
+
+    /// Takes over the decoder buffer of `f`, which waits to be shown, and
+    /// points this slot's bindings for such frames at it.
+    fn bind_ahead(&mut self, f: &Arc<VideoFrame>, p: &SceneParams) -> Result<()> {
+        let unsupported = || crate::Error::Unsupported("it can't be read in place".into());
+        let shared = *f.shared().ok_or_else(unsupported)?;
+        let dummy = self.dummy.views[0];
+        let slot = &mut self.slots[self.current];
+        let gpu = &self.gpu;
+        if f.layout == fp_media::PixelLayout::Nv12 {
+            self.imports
+                .nv12(gpu, slot.cmd, &shared, (f.width, f.height))?;
+            let [y, uv] = self
+                .imports
+                .nv12_views(shared.buffer)
+                .ok_or_else(unsupported)?;
+            let set = slot.ahead_set;
+            slot.frames.push(f.clone());
+            slot.ahead_bound = Some(shared.buffer);
+            self.write_scene_set(set, &[y, uv, dummy]);
+            return Ok(());
+        }
+        let (Some(conv), Some(t)) = (self.q10c.as_ref(), self.tp10_eyes.as_mut()) else {
+            return Err(unsupported());
+        };
+        let geometry = crate::q10c::Geometry {
+            width: f.width,
+            height: f.height,
+            stride: shared.stride,
+            rows: shared.rows,
+            uv_offset: shared.uv_offset,
+            len: shared.len,
+        };
+        let picture = self.imports.tp10(gpu, slot.cmd, &shared, || {
+            conv.sample(gpu, geometry, shared.fd)
+        })?;
+        slot.frames.push(f.clone());
+        slot.ahead_bound = Some(shared.buffer);
+        let mut p = *p;
+        params::sample_tp10(&mut p, f.height, picture.luma_bands, picture.chroma_bands);
+        t.write(SLOTS + self.current, &p, picture, [dummy; 3]);
+        Ok(())
+    }
+
     /// Draws comfort focus's samples round the aim, at lattice angle `along`
     /// (`fs_focus`, which takes it from the scene's parameters), with the eye
     /// passes' own pipeline layout and bindings, so they read the frame as
@@ -2865,6 +3065,11 @@ impl Renderer {
         }
         if let Some((buffer, _)) = slot.tp10_bound {
             self.imports.release_tp10(&self.gpu, slot.cmd, buffer);
+        }
+        if let Some(buffer) = self.slots[self.current].ahead_bound.take() {
+            let cmd = self.slots[self.current].cmd;
+            self.imports.release_nv12(&self.gpu, cmd, buffer);
+            self.imports.release_tp10(&self.gpu, cmd, buffer);
         }
         self.stamp(Mark::End);
         let slot = &self.slots[self.current];
@@ -3156,7 +3361,8 @@ fn tp10_eyes(
     if !has_q10c || gpu.memory_fd.is_none() || !allowed {
         return None;
     }
-    match Tp10Eyes::new(gpu, color_format, sampler, SLOTS, shading_rate) {
+    // Past the slots' own, one each for a frame drawn for its depth.
+    match Tp10Eyes::new(gpu, color_format, sampler, 2 * SLOTS, shading_rate) {
         Ok(t) => {
             log::info!("10-bit HEVC read in place is sampled by the eye passes, not converted");
             Some(t)
@@ -3317,6 +3523,7 @@ impl Drop for Renderer {
                 f.destroy(&gpu);
             }
             self.glow.destroy(&gpu);
+            self.depth3d.destroy(&gpu);
             if let Some(mut s) = self.sky.take() {
                 s.destroy(&gpu);
             }

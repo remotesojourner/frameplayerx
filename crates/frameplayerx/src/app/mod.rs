@@ -101,6 +101,8 @@ pub enum LayerDraw {
 /// What to draw and do this frame.
 pub struct FrameOutput {
     pub frame: Option<Arc<VideoFrame>>,
+    /// The ones after it, while the depth of a 2D video is made.
+    pub upcoming: Vec<Arc<VideoFrame>>,
     pub video: VideoParams,
     pub quads: Vec<QuadDraw>,
     /// Drawn on top of the eyes' pictures, in order (see [`LayerDraw`]).

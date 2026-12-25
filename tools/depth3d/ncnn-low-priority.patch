@@ -1,0 +1,40 @@
+diff --git a/src/gpu.cpp b/src/gpu.cpp
+index f5c4542..1efee9f 100644
+--- a/src/gpu.cpp
++++ b/src/gpu.cpp
+@@ -4567,6 +4567,21 @@ VulkanDevice::VulkanDevice(int device_index)
+     if (info.support_VK_QCOM_cooperative_matrix_conversion())
+         enabledExtensions.push_back("VK_QCOM_cooperative_matrix_conversion");
+ 
++    // FPD low priority: other programs' drawing goes first.
++    bool low_priority = false;
++    {
++        uint32_t n = 0;
++        vkEnumerateDeviceExtensionProperties(info.physicalDevice(), 0, &n, 0);
++        std::vector<VkExtensionProperties> props(n);
++        vkEnumerateDeviceExtensionProperties(info.physicalDevice(), 0, &n, props.data());
++        for (uint32_t i = 0; i < n; i++)
++            if (strcmp(props[i].extensionName, "VK_KHR_global_priority") == 0) low_priority = true;
++        const char* want = getenv("FPD_PRIORITY");
++        if (want && strcmp(want, "normal") == 0) low_priority = false;
++    }
++    if (low_priority)
++        enabledExtensions.push_back("VK_KHR_global_priority");
++
+     const void* enabledExtensionFeatures = info.queryExtensionFeatures();
+ 
+     std::vector<float> compute_queue_priorities(info.compute_queue_count(), 1.f);   // 0.f ~ 1.f
+@@ -4590,6 +4605,13 @@ VulkanDevice::VulkanDevice(int device_index)
+     deviceTransferQueueCreateInfo.queueCount = info.transfer_queue_count();
+     deviceTransferQueueCreateInfo.pQueuePriorities = transfer_queue_priorities.data();
+ 
++    struct { uint32_t sType; const void* pNext; int32_t globalPriority; } lowPriority = {1000174000u, 0, 128};
++    if (low_priority)
++    {
++        deviceComputeQueueCreateInfo.pNext = &lowPriority;
++        deviceTransferQueueCreateInfo.pNext = &lowPriority;
++    }
++
+     VkDeviceCreateInfo deviceCreateInfo;
+     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+     deviceCreateInfo.pNext = enabledExtensionFeatures;

@@ -524,9 +524,14 @@ impl App {
         self.hold_head(head, head_hit, input.dt);
         self.perf_overlay(renderer, &input);
         let (frame, video, passthrough) = self.video(renderer, &input, anchor);
+        let upcoming = match &self.playback {
+            Some(p) if frame.is_some() && renderer.makes_depth() => p.player.upcoming(),
+            _ => Vec::new(),
+        };
         let (quads, layers) = self.compose(&input, eye);
         FrameOutput {
             frame,
+            upcoming,
             video,
             quads,
             layers,
