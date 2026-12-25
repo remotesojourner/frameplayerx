@@ -442,6 +442,14 @@ impl App {
                 km_events.extend(queued);
             }
         }
+        let settings = &self.settings.keyboard_mouse;
+        self.km_click = if self.ui.km_listening.is_some() {
+            Default::default()
+        } else {
+            let typing = self.keyboard_target().is_some();
+            self.km_controls.click(&km_events, settings, typing)
+        };
+        self.mouse.click(self.km_click, &mut km_events);
         let mouse_frame = self.mouse.begin_frame(
             &input.hands,
             &km_events,
@@ -464,6 +472,11 @@ impl App {
                 || mouse_frame.busy,
             input.dt,
         );
+        // A click where a controller's dot is, or with none of the three
+        // pointing, is a trigger pulled.
+        if self.km_click.held && head.is_none() && !mouse_frame.active {
+            input.hands[self.pointer.active].trigger = 1.0;
+        }
         let anchor = self.anchor(&input);
         let eye = input.head.map(|h| h.0).unwrap_or(anchor.w_axis.truncate());
         self.update_visibility();
@@ -1048,7 +1061,8 @@ impl App {
                 head,
                 !pressing,
             );
-            self.controller(input, hit.is_some(), (false, None), anchor, buzz);
+            let click_outside = self.km_click.pressed && hit.is_none();
+            self.controller(input, hit.is_some(), (click_outside, None), anchor, buzz);
             self.keyboard_and_mouse(input, km_events, Vec::new(), hit.is_some(), 0.0, buzz);
             return hit;
         }
@@ -1106,6 +1120,8 @@ impl App {
         let over_ui = routed.over_ui || self.panel_drag.is_some() || self.screen_resize.is_some();
         let outside = (routed.click_outside, grip_outside);
         self.controller(input, over_ui, outside, anchor, buzz);
+        // A gamepad's stick isn't for what a controller put down points at.
+        let over_ui = over_ui && self.head_pointer.controllers_used();
         self.keyboard_and_mouse(input, km_events, Vec::new(), over_ui, 0.0, buzz);
         None
     }
@@ -1168,9 +1184,13 @@ impl App {
             self.head_pointer.reset(panels);
             return;
         };
+        let clicked = hit.filter(|_| self.km_click.pressed);
+        if let Some(hit) = clicked {
+            self.head_pointer.press(panels, head, hit);
+        }
         let secs = self.settings.hands_free_hold_secs;
         let pressed = self.head_pointer.hold(panels, head, hit, dt, secs);
-        if pressed || self.head_pointer.holding() {
+        if clicked.is_some() || pressed || self.head_pointer.holding() {
             self.last_activity = Instant::now();
         }
     }

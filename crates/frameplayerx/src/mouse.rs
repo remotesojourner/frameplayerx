@@ -1,4 +1,4 @@
-//! 3D mouse pointer and keyboard/mouse shortcut state machine.
+//! 3D mouse pointer and keyboard/mouse/gamepad shortcut state machine.
 //!
 //! A Bluetooth mouse gives 2D relative deltas (`dx`, `dy`) rather than a 3D
 //! pose, so [`MousePointer`] maintains angular `(yaw, pitch)` coordinates in
@@ -8,12 +8,13 @@
 //! leaving both controllers and the mouse alone lets hands-free gaze take over.
 
 use crate::controls::{
-    Cmd, HEIGHT_SPEED, PITCH_SPEED, REPEAT_DELAY, REPEAT_EVERY, VOLUME_SPEED, YAW_SPEED, angles,
-    wrap,
+    Cmd, HEIGHT_SPEED, PITCH_SPEED, SCROLL_SPEED, SCRUB_DELAY, SCRUB_TURN, VOLUME_SPEED, YAW_SPEED,
+    angles, repeats, scrub_push, wrap,
 };
 use crate::evdev::{KmEvent, RawMouseButton};
+use crate::gamepad::{PadButton, PadChange, StickPush};
 use crate::km_bindings::{
-    InputBind, KeyAction, KeyCode, KeyboardMouseSettings, MouseBtn, WheelAction,
+    InputBind, KeyAction, KeyCode, KeyboardMouseSettings, Modifiers, MouseBtn, WheelAction,
 };
 use fp_xr::Hand;
 use glam::{Mat4, Quat, Vec3};
@@ -29,14 +30,16 @@ const DRAG_START_DEG: f32 = 0.35;
 /// Controller ray rotation that reclaims pointer ownership from the mouse.
 const CONTROLLER_WAKE_DEG: f32 = 1.5;
 
-/// Commands produced by keyboard shortcuts, remappable mouse buttons and the
-/// scroll wheel over video.
+/// Commands produced by keyboard shortcuts, remappable mouse buttons, the
+/// scroll wheel over video and gamepads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KmCmd {
     Control(Cmd),
     ToggleTracks,
     ToggleFollow,
     StepSpeed(i32),
+    /// Scrolls what the dot is on by this many points, up when positive.
+    Scroll(f32),
 }
 
 /// Per-frame mouse state fed into [`crate::world::Pointer::route_mouse`].
@@ -60,6 +63,8 @@ pub struct MousePointer {
     pub yaw_deg: f32,
     pub pitch_deg: f32,
     left_down: bool,
+    /// Something set to click holds the left button down.
+    clicking: bool,
     alt_held: bool,
     controller_dirs: [Option<Vec3>; 2],
     /// Empty-space left press: starting cursor angles and whether it has moved
@@ -71,6 +76,22 @@ pub struct MousePointer {
 }
 
 impl MousePointer {
+    /// At the mouse's dot, what is set to click does as the left button.
+    pub fn click(&mut self, click: Click, events: &mut Vec<KmEvent>) {
+        let left = |pressed| KmEvent::MouseButton {
+            button: RawMouseButton::Left,
+            pressed,
+            mods: Modifiers::NONE,
+        };
+        if click.pressed && self.active {
+            self.clicking = true;
+            events.push(left(true));
+        }
+        if click.released && std::mem::take(&mut self.clicking) {
+            events.push(left(false));
+        }
+    }
+
     /// Deactivates the mouse pointer when a VR controller is moved or pressed,
     /// and accumulates this frame's mouse motion, clicks and wheel ticks.
     pub fn begin_frame(
@@ -298,25 +319,123 @@ impl MousePointer {
 #[derive(Clone, Copy, Debug)]
 struct HeldAction {
     trigger: PhysicalTrigger,
-    action: KeyAction,
+    does: Does,
+    /// How far a stick is pushed; 1 for anything else.
+    push: f32,
     secs: f32,
+}
+
+/// What something held goes on doing.
+#[derive(Clone, Copy, Debug)]
+enum Does {
+    Run(KeyAction),
+    /// A stick pushed on a menu, as a controller's thumbstick pointed at it.
+    Page(i32),
+    Scroll(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PhysicalTrigger {
     Key(KeyCode),
     Mouse(MouseBtn),
+    Pad(PadButton),
 }
 
-/// Translates held/pressed keyboard and mouse bindings into [`KmCmd`]s.
+impl PhysicalTrigger {
+    fn of(bind: InputBind) -> Self {
+        match bind {
+            InputBind::Key { code, .. } => Self::Key(code),
+            InputBind::Mouse { button } => Self::Mouse(button),
+            InputBind::Pad { button } => Self::Pad(button),
+        }
+    }
+
+    fn let_go_by(ev: &KmEvent) -> Option<Self> {
+        match *ev {
+            KmEvent::Key {
+                code,
+                pressed: false,
+                ..
+            } => Some(Self::Key(code)),
+            KmEvent::MouseButton {
+                button: RawMouseButton::Other(button),
+                pressed: false,
+                ..
+            } => Some(Self::Mouse(button)),
+            KmEvent::Pad(change) if change.push == 0.0 => Some(Self::Pad(change.button)),
+            _ => None,
+        }
+    }
+}
+
+/// A gamepad stick that seeks, as the controllers' do: let go soon it skips,
+/// held it moves along the seek bar.
+#[derive(Clone, Copy, Debug)]
+struct StickSeek {
+    button: PadButton,
+    /// -1 back, 1 forward.
+    dir: i32,
+    /// None in the middle, on its way to the other side.
+    push: f32,
+    scrubbing: bool,
+    /// Held for, or once moving along the bar, in the middle for.
+    secs: f32,
+}
+
+/// What whatever is set to click did this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Click {
+    pub pressed: bool,
+    pub released: bool,
+    pub held: bool,
+}
+
+/// Translates held/pressed keyboard, mouse and gamepad bindings into
+/// [`KmCmd`]s.
 #[derive(Default)]
 pub struct KmControls {
     held: Vec<HeldAction>,
+    seek: Option<StickSeek>,
+    clicking: Option<PhysicalTrigger>,
 }
 
 impl KmControls {
     pub fn clear(&mut self) {
         self.held.clear();
+        self.seek = None;
+        self.clicking = None;
+    }
+
+    /// Forgets the keys held: a text field gets them, let-go included.
+    pub fn clear_keys(&mut self) {
+        self.held
+            .retain(|h| !matches!(h.trigger, PhysicalTrigger::Key(_)));
+    }
+
+    /// Follows what is set to click, one press at a time. While `typing`, a
+    /// key types instead.
+    pub fn click(
+        &mut self,
+        events: &[KmEvent],
+        settings: &KeyboardMouseSettings,
+        typing: bool,
+    ) -> Click {
+        let mut click = Click::default();
+        for ev in events {
+            if self.clicking.is_some() && self.clicking == PhysicalTrigger::let_go_by(ev) {
+                self.clicking = None;
+                click.released = true;
+            } else if let Some(bind) = ev.pressed()
+                && self.clicking.is_none()
+                && !(typing && matches!(bind, InputBind::Key { .. }))
+                && settings.action_for(bind) == Some(KeyAction::Click)
+            {
+                self.clicking = Some(PhysicalTrigger::of(bind));
+                click.pressed = true;
+            }
+        }
+        click.held = click.pressed || self.clicking.is_some();
+        click
     }
 
     pub fn update(
@@ -331,77 +450,48 @@ impl KmControls {
         let mut out = Vec::new();
 
         for ev in events {
-            match *ev {
-                KmEvent::Key {
-                    code,
-                    mods,
-                    pressed,
-                    repeat,
-                    ..
-                } => {
-                    if !pressed {
-                        self.held
-                            .retain(|h| h.trigger != PhysicalTrigger::Key(code));
-                        continue;
-                    }
-                    if repeat {
-                        continue;
-                    }
-                    self.press(
-                        PhysicalTrigger::Key(code),
-                        InputBind::Key { code, mods },
-                        settings,
-                        playing,
-                        &mut out,
-                    );
+            if let Some(trigger) = PhysicalTrigger::let_go_by(ev) {
+                self.held.retain(|h| h.trigger != trigger);
+                if let PhysicalTrigger::Pad(button) = trigger {
+                    self.let_go_seek(button, &mut out);
                 }
-                KmEvent::MouseButton {
-                    button: RawMouseButton::Other(btn),
-                    pressed,
-                    ..
-                } => {
-                    if !pressed {
-                        self.held
-                            .retain(|h| h.trigger != PhysicalTrigger::Mouse(btn));
-                        continue;
-                    }
-                    self.press(
-                        PhysicalTrigger::Mouse(btn),
-                        InputBind::Mouse { button: btn },
-                        settings,
-                        playing,
-                        &mut out,
-                    );
+            } else if let Some(bind) = ev.pressed() {
+                match *ev {
+                    KmEvent::Pad(PadChange { button, push, .. })
+                        if self.push_stick(button, push, settings, playing, over_ui, &mut out) => {}
+                    _ => self.press(bind, settings, playing, &mut out),
                 }
-                _ => {}
+            } else if let KmEvent::Pad(PadChange { button, push, .. }) = *ev {
+                for h in &mut self.held {
+                    if h.trigger == PhysicalTrigger::Pad(button) {
+                        h.push = push;
+                    }
+                }
+                if let Some(seek) = self.seek.as_mut().filter(|s| s.button == button) {
+                    seek.push = push;
+                }
             }
         }
 
         let dt = dt.max(0.0);
+        self.go_on_seeking(playing, dt, &mut out);
         for item in &mut self.held {
-            if item.action.is_continuous() {
-                if let Some(cmd) = continuous_cmd(item.action, playing, dt) {
-                    out.push(KmCmd::Control(cmd));
+            let from = item.secs;
+            item.secs += dt;
+            let again = repeats(from, item.secs);
+            let cmd = match item.does {
+                Does::Run(action) if action.is_continuous() => {
+                    continuous_cmd(action, playing, dt * item.push).map(KmCmd::Control)
                 }
-                continue;
-            }
-            if item.action.repeats() {
-                let t0 = item.secs;
-                let t1 = t0 + dt;
-                item.secs = t1;
-                let fires = |t: f32| {
-                    if t < REPEAT_DELAY {
-                        -1.0
-                    } else {
-                        ((t - REPEAT_DELAY) / REPEAT_EVERY).floor()
-                    }
-                };
-                if fires(t1) > fires(t0)
-                    && let Some(cmd) = discrete_cmd(item.action, playing)
-                {
-                    out.push(cmd);
+                Does::Run(action) if again => discrete_cmd(action, playing),
+                Does::Page(dir) if again => Some(KmCmd::Control(Cmd::Page(dir))),
+                Does::Scroll(dir) => {
+                    let points = dir as f32 * item.push * SCROLL_SPEED * dt;
+                    Some(KmCmd::Scroll(points))
                 }
-            }
+                _ => None,
+            };
+            out.extend(cmd);
         }
 
         if raw_wheel_dy != 0.0 && !over_ui && playing {
@@ -428,33 +518,113 @@ impl KmControls {
 
     fn press(
         &mut self,
-        trigger: PhysicalTrigger,
         bind: InputBind,
         settings: &KeyboardMouseSettings,
         playing: bool,
         out: &mut Vec<KmCmd>,
     ) {
+        let trigger = PhysicalTrigger::of(bind);
         self.held.retain(|h| h.trigger != trigger);
         let Some(action) = settings.action_for(bind) else {
             return;
         };
-        if action.is_continuous() {
-            self.held.push(HeldAction {
-                trigger,
-                action,
-                secs: 0.0,
-            });
+        if !action.is_continuous() {
+            out.extend(discrete_cmd(action, playing));
+        }
+        if action.is_continuous() || action.repeats() {
+            self.hold(trigger, Does::Run(action), 1.0);
+        }
+    }
+
+    fn hold(&mut self, trigger: PhysicalTrigger, does: Does, push: f32) {
+        self.held.push(HeldAction {
+            trigger,
+            does,
+            push,
+            secs: 0.0,
+        });
+    }
+
+    /// A stick does as a controller's: on a menu it pages and scrolls,
+    /// whatever it is set to, and set to seek it moves along the seek bar.
+    /// False if `button` is no stick, or does as a button would.
+    fn push_stick(
+        &mut self,
+        button: PadButton,
+        push: f32,
+        settings: &KeyboardMouseSettings,
+        playing: bool,
+        over_ui: bool,
+        out: &mut Vec<KmCmd>,
+    ) -> bool {
+        let Some(way) = button.stick() else {
+            return false;
+        };
+        let trigger = PhysicalTrigger::Pad(button);
+        let action = settings.action_for(InputBind::pad(button));
+        let seek = match action {
+            Some(KeyAction::SeekBack) => Some(-1),
+            Some(KeyAction::SeekForward) => Some(1),
+            _ => None,
+        };
+        match (&mut self.seek, seek) {
+            // The other way along the seek bar, wherever the dot now is.
+            (Some(s), Some(dir)) if s.scrubbing && s.push == 0.0 => {
+                (s.button, s.dir, s.push, s.secs) = (button, dir, push, 0.0);
+            }
+            (Some(_), Some(_)) => {}
+            _ if !playing || over_ui => match way {
+                StickPush::Sideways(dir) => {
+                    out.push(KmCmd::Control(Cmd::Page(dir)));
+                    self.hold(trigger, Does::Page(dir), push);
+                }
+                StickPush::UpDown(dir) => self.hold(trigger, Does::Scroll(dir), push),
+            },
+            (None, Some(dir)) => {
+                self.seek = Some(StickSeek {
+                    button,
+                    dir,
+                    push,
+                    scrubbing: false,
+                    secs: 0.0,
+                });
+            }
+            _ => match action.filter(|a| a.is_continuous()) {
+                Some(action) => self.hold(trigger, Does::Run(action), push),
+                None => return false,
+            },
+        }
+        true
+    }
+
+    fn let_go_seek(&mut self, button: PadButton, out: &mut Vec<KmCmd>) {
+        let Some(s) = self.seek.as_mut().filter(|s| s.button == button) else {
             return;
+        };
+        if s.scrubbing {
+            (s.push, s.secs) = (0.0, 0.0);
+        } else {
+            out.push(KmCmd::Control(Cmd::Seek(s.dir)));
+            self.seek = None;
         }
-        if let Some(cmd) = discrete_cmd(action, playing) {
-            out.push(cmd);
+    }
+
+    fn go_on_seeking(&mut self, playing: bool, dt: f32, out: &mut Vec<KmCmd>) {
+        let Some(s) = &mut self.seek else { return };
+        s.secs += dt;
+        let ended = !playing || (s.push == 0.0 && s.secs >= SCRUB_TURN);
+        if s.scrubbing {
+            out.push(KmCmd::Control(if ended {
+                Cmd::ScrubEnd
+            } else {
+                Cmd::Scrub(scrub_push(s.push * s.dir as f32))
+            }));
+        } else if s.secs >= SCRUB_DELAY && playing {
+            (s.scrubbing, s.secs) = (true, 0.0);
+            out.push(KmCmd::Control(Cmd::Scrub(0.0)));
         }
-        if action.repeats() {
-            self.held.push(HeldAction {
-                trigger,
-                action,
-                secs: 0.0,
-            });
+        if ended {
+            self.seek = None;
         }
     }
 }
@@ -519,7 +689,6 @@ fn continuous_cmd(action: KeyAction, playing: bool, dt: f32) -> Option<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::km_bindings::Modifiers;
 
     #[test]
     fn mouse_activates_on_move_and_yields_to_controller() {
@@ -667,5 +836,145 @@ mod tests {
             0.5,
         );
         assert!(kc.update(&[], &settings, true, false, 0.0, 1.0).is_empty());
+    }
+
+    /// Frames of 0.1 s with a gamepad and the default settings.
+    #[derive(Default)]
+    struct WithPad {
+        kc: KmControls,
+        settings: KeyboardMouseSettings,
+        over_ui: bool,
+        browsing: bool,
+    }
+
+    impl WithPad {
+        fn frame(&mut self, events: &[KmEvent]) -> Vec<KmCmd> {
+            let playing = !self.browsing;
+            self.kc
+                .update(events, &self.settings, playing, self.over_ui, 0.0, 0.1)
+        }
+
+        fn frames(&mut self, n: usize) -> Vec<KmCmd> {
+            (0..n).flat_map(|_| self.frame(&[])).collect()
+        }
+
+        fn push(&mut self, button: PadButton, push: f32) -> Vec<KmCmd> {
+            let held = push == 0.0;
+            self.frame(&[pad(button, push, held)])
+        }
+    }
+
+    fn pad(button: PadButton, push: f32, held: bool) -> KmEvent {
+        KmEvent::Pad(PadChange { button, push, held })
+    }
+
+    fn control(cmd: Cmd) -> Vec<KmCmd> {
+        vec![KmCmd::Control(cmd)]
+    }
+
+    #[test]
+    fn a_stick_seeks_as_the_controllers_do() {
+        use PadButton as B;
+        let mut p = WithPad::default();
+        assert!(p.push(B::RightStickRight, 0.9).is_empty());
+        assert_eq!(p.push(B::RightStickRight, 0.0), control(Cmd::Seek(1)));
+        assert!(p.frames(10).is_empty(), "let go soon it only skips");
+
+        p.push(B::RightStickRight, 1.0);
+        p.frames(3);
+        assert_eq!(p.frames(1), control(Cmd::Scrub(1.0)));
+        // The controls it brings up are no menu to it, and it can turn back.
+        p.over_ui = true;
+        assert_eq!(p.push(B::RightStickRight, 0.0), control(Cmd::Scrub(0.0)));
+        assert_eq!(p.push(B::RightStickLeft, 1.0), control(Cmd::Scrub(-1.0)));
+        assert_eq!(p.push(B::RightStickLeft, 0.0), control(Cmd::Scrub(-0.0)));
+        assert_eq!(p.frames(1), control(Cmd::ScrubEnd));
+        assert!(p.frames(5).is_empty());
+    }
+
+    #[test]
+    fn a_stick_pages_and_scrolls_a_menu() {
+        use PadButton as B;
+        let mut p = WithPad::default();
+        for (browsing, over_ui) in [(true, false), (false, true)] {
+            (p.browsing, p.over_ui) = (browsing, over_ui);
+            assert_eq!(p.push(B::LeftStickRight, 1.0), control(Cmd::Page(1)));
+            assert_eq!(p.frames(5), control(Cmd::Page(1)), "held, it repeats");
+            assert!(p.push(B::LeftStickRight, 0.0).is_empty());
+
+            let scrolled = p.push(B::RightStickDown, 0.7);
+            let by = -0.7 * SCROLL_SPEED * 0.1;
+            assert!(matches!(scrolled[..], [KmCmd::Scroll(y)] if (y - by).abs() < 0.01));
+            assert!(p.push(B::RightStickDown, 0.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stick_changes_the_volume_as_fast_as_it_is_pushed() {
+        let up = |push: f32| {
+            let mut p = WithPad::default();
+            match p.push(PadButton::RightStickUp, push)[..] {
+                [KmCmd::Control(Cmd::Volume(v))] => v,
+                ref other => panic!("{other:?}"),
+            }
+        };
+        assert!((up(1.0) - VOLUME_SPEED * 0.1).abs() < 1e-4);
+        assert!((up(0.7) - 0.7 * VOLUME_SPEED * 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn either_trigger_clicks_one_press_at_a_time() {
+        use PadButton as B;
+        let settings = KeyboardMouseSettings::default();
+        let mut kc = KmControls::default();
+        let mut click = |events: &[KmEvent]| {
+            let c = kc.click(events, &settings, false);
+            (c.pressed, c.held, c.released)
+        };
+        assert_eq!(click(&[pad(B::South, 1.0, false)]), (false, false, false));
+        assert_eq!(
+            click(&[pad(B::RightTrigger, 1.0, false)]),
+            (true, true, false)
+        );
+        assert_eq!(
+            click(&[pad(B::LeftTrigger, 1.0, false)]),
+            (false, true, false)
+        );
+        assert_eq!(
+            click(&[pad(B::LeftTrigger, 0.0, true)]),
+            (false, true, false)
+        );
+        assert_eq!(
+            click(&[pad(B::RightTrigger, 0.0, true)]),
+            (false, false, true)
+        );
+    }
+
+    #[test]
+    fn a_click_is_the_left_button_only_where_the_mouse_points() {
+        let press = Click {
+            pressed: true,
+            held: true,
+            released: false,
+        };
+        let release = Click {
+            released: true,
+            ..Default::default()
+        };
+        let mut mouse = MousePointer::default();
+        let mut events = Vec::new();
+        mouse.click(press, &mut events);
+        mouse.click(release, &mut events);
+        assert!(events.is_empty());
+
+        mouse.active = true;
+        mouse.click(press, &mut events);
+        mouse.active = false;
+        mouse.click(release, &mut events);
+        let left = |ev: &KmEvent| match ev {
+            KmEvent::MouseButton { pressed, .. } => *pressed,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(events.iter().map(left).collect::<Vec<_>>(), [true, false]);
     }
 }

@@ -25,6 +25,7 @@ mod evdev;
 mod file_tracks;
 mod folder_playback;
 mod follow;
+mod gamepad;
 mod gaze;
 mod hands_free;
 mod image_cache;

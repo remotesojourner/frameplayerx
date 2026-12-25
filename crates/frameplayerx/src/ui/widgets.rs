@@ -2032,6 +2032,34 @@ pub fn pause_mark(painter: &egui::Painter, center: Pos2, size: f32, color: Color
     }
 }
 
+/// The right Frame controller, outlined like the icon font's symbols at
+/// `size`, centred on `center`.
+pub fn controller_mark(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    const HEAD: Vec2 = Vec2::new(0.0, -0.155);
+    const HEAD_R: f32 = 0.275;
+    const HANDLE_X: f32 = 0.095;
+    const HANDLE_R: f32 = 0.118;
+    const HANDLE_BOTTOM: f32 = 0.29;
+    let at = |v: Vec2| center + v * size;
+    let stroke = Stroke::new(size / 16.0, color);
+    painter.circle_stroke(at(HEAD), HEAD_R * size, stroke);
+    // The handle comes out from under the head.
+    let from_head = |x: f32| at(Vec2::new(x, HEAD.y + (HEAD_R * HEAD_R - x * x).sqrt()));
+    let mut handle = vec![from_head(HANDLE_X + HANDLE_R)];
+    handle.extend((0..=12).map(|i| {
+        let turn = std::f32::consts::PI * i as f32 / 12.0;
+        at(Vec2::new(HANDLE_X, HANDLE_BOTTOM) + Vec2::angled(turn) * HANDLE_R)
+    }));
+    handle.push(from_head(HANDLE_X - HANDLE_R));
+    painter.add(egui::Shape::line(handle, stroke));
+    // The thumbstick, and the four buttons.
+    painter.circle_filled(at(Vec2::new(-0.09, -0.095)), 0.07 * size, color);
+    for way in [Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT] {
+        let button = Vec2::new(0.105, -0.2) + way * 0.072;
+        painter.circle_filled(at(button), 0.036 * size, color);
+    }
+}
+
 /// The battery's icon for how full it is, a bolt while it charges, and its
 /// colour: the warning colour once it is nearly empty.
 pub fn battery_icon(b: crate::battery::Battery) -> (&'static str, Color32) {

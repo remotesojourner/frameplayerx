@@ -19,6 +19,8 @@
 //! | `wheel DY [DX]` | turn the mouse scroll wheel |
 //! | `keyboard LANGUAGE [TYPED [CHOICE ...]]` | show the on-screen keyboard of a language (`de`, `zh-TW`), as if TYPED were being composed and the CHOICEs offered for it |
 //! | `km-devices [NAMES]` | list connected keyboard/mouse names in Settings › Controls |
+//! | `gamepad xbox/playstation/off` | a gamepad is connected, its buttons named so |
+//! | `pad BUTTON [FRAMES]` | press a gamepad button or push a stick (`south`, `right_trigger`, `left_stick_up`), hold it for FRAMES and let go |
 //! | `look-at PANEL X Y` | turn the head to a panel's fractional X, Y: with hands-free navigation, its dot goes there |
 //! | `foveation off/low/high` | set Settings › General › Display › Foveated rendering |
 //! | `anti-shimmer on/off` | set Settings › General › Display › Anti-shimmer |
@@ -1098,6 +1100,33 @@ impl Sim {
                 self.app.ui.km_status.keyboard = !self.app.ui.km_status.connected.is_empty();
                 self.app.repaint_all();
                 self.run_frames(2)?;
+            }
+            Some("gamepad") => {
+                use crate::gamepad::PadNames;
+                self.app.ui.km_status.gamepad = match parts.get(1) {
+                    Some(&"xbox") => Some(PadNames::Xbox),
+                    Some(&"playstation") => Some(PadNames::PlayStation),
+                    Some(&"off") => None,
+                    _ => return Err("gamepad needs xbox, playstation or off".into()),
+                };
+                self.app.repaint_all();
+                self.run_frames(2)?;
+            }
+            Some("pad") => {
+                use crate::km_bindings::InputBind;
+                let name = parts.get(1).ok_or("pad needs a button")?;
+                let Some(InputBind::Pad { button }) =
+                    InputBind::parse_script(&format!("pad:{name}"))
+                else {
+                    return Err(format!("no gamepad button {name:?}").into());
+                };
+                for (push, held, frames) in
+                    [(1.0, false, num(2).unwrap_or(2.0) as u32), (0.0, true, 3)]
+                {
+                    let change = crate::gamepad::PadChange { button, push, held };
+                    self.app.push_km(crate::evdev::KmEvent::Pad(change));
+                    self.run_frames(frames)?;
+                }
             }
             Some("trigger") => self.hand.trigger = num(1)?,
             Some("status") => println!("status: {}", self.app.status_line()),

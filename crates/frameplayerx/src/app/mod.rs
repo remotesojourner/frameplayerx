@@ -293,6 +293,7 @@ pub struct App {
     pasting: Option<(usize, egui::Id)>,
     mouse: crate::mouse::MousePointer,
     km_controls: crate::mouse::KmControls,
+    km_click: crate::mouse::Click,
     /// What the panels last heard of Settings › Controls › Hands-free
     /// navigation.
     hands_free_ui: bool,
@@ -582,6 +583,7 @@ impl App {
             pasting: None,
             mouse: crate::mouse::MousePointer::default(),
             km_controls: crate::mouse::KmControls::default(),
+            km_click: Default::default(),
             hands_free_ui: false,
             playback: None,
             open_seq: 0,
@@ -657,7 +659,7 @@ impl App {
         app
     }
 
-    /// Starts reading physical keyboards and mice from `/dev/input/event*`
+    /// Starts reading keyboards, mice and gamepads from `/dev/input/event*`
     /// (called in `run_xr`, left off in unit tests and `--preview` so host
     /// typing never leaks into scripted runs).
     pub fn enable_evdev(&mut self) {
@@ -666,7 +668,8 @@ impl App {
         self.evdev = Some(reader);
     }
 
-    /// Queues a synthetic keyboard or mouse event (for `--preview` and tests).
+    /// Queues a synthetic keyboard, mouse or gamepad event (for `--preview`
+    /// and tests).
     pub fn push_km(&mut self, event: crate::evdev::KmEvent) {
         self.injected_km.push(event);
     }

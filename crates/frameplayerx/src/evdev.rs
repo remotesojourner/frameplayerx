@@ -1,14 +1,16 @@
-//! Physical keyboard and mouse input on Linux via `/dev/input/event*`.
+//! Keyboard, mouse and gamepad input on Linux via `/dev/input/event*`.
 //!
 //! FramePlayerX runs directly against OpenXR without a desktop window, so
-//! Bluetooth and USB keyboards, mice, trackpads and media remotes are read
-//! non-exclusively (`O_NONBLOCK`, never `EVIOCGRAB`) from `evdev`, and only
+//! Bluetooth and USB keyboards, mice, trackpads, media remotes and gamepads are
+//! read non-exclusively (`O_NONBLOCK`, never `EVIOCGRAB`) from `evdev`, and only
 //! those: the headset's own buttons are on other buses. `inotify` watches
-//! `/dev/input` so devices paired or woken mid-video attach at once. While the OpenXR session does not have focus, incoming events are
-//! discarded and held keys/buttons are released so SteamVR overlay input never
-//! leaks into the player.
+//! `/dev/input` so devices paired or woken mid-video attach at once. While the
+//! OpenXR session does not have focus, incoming events are discarded and held
+//! keys/buttons are released so SteamVR overlay input never leaks into the
+//! player.
 
-use crate::km_bindings::{KeyCode, Modifiers, MouseBtn};
+use crate::gamepad::{self, PadChange, PadNames};
+use crate::km_bindings::{InputBind, KeyCode, Modifiers, MouseBtn};
 use std::collections::BTreeSet;
 
 /// Mouse buttons reported by `evdev`, including left click.
@@ -18,7 +20,7 @@ pub enum RawMouseButton {
     Other(MouseBtn),
 }
 
-/// One normalized keyboard or mouse event for [`crate::app::App`].
+/// One normalized keyboard, mouse or gamepad event for [`crate::app::App`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum KmEvent {
     Key {
@@ -35,18 +37,51 @@ pub enum KmEvent {
     },
     /// Relative pointer motion in counts (right and down positive, as on a
     /// desk).
-    MouseMove { dx: f32, dy: f32 },
+    MouseMove {
+        dx: f32,
+        dy: f32,
+    },
     /// Scroll wheel motion in notches (up and right positive).
-    MouseWheel { dx: f32, dy: f32 },
+    MouseWheel {
+        dx: f32,
+        dy: f32,
+    },
+    Pad(PadChange),
 }
 
-/// Connected keyboard/mouse summary for Settings › Bluetooth and USB.
+impl KmEvent {
+    /// The key or button this presses, if an action can be given to it.
+    pub fn pressed(&self) -> Option<InputBind> {
+        match *self {
+            KmEvent::Key {
+                code,
+                mods,
+                pressed: true,
+                repeat: false,
+                ..
+            } => Some(InputBind::Key { code, mods }),
+            KmEvent::MouseButton {
+                button: RawMouseButton::Other(button),
+                pressed: true,
+                ..
+            } => Some(InputBind::Mouse { button }),
+            KmEvent::Pad(change) if change.push > 0.0 && !change.held => {
+                Some(InputBind::pad(change.button))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Connected devices for Settings › Bluetooth and USB.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceStatus {
-    /// Readable keyboards, mice, trackpads and media remotes, deduplicated.
+    /// Those that can be read, deduplicated.
     pub connected: Vec<String>,
     /// One of them has letter keys, so typing needs no floating keyboard.
     pub keyboard: bool,
+    /// One of them is a gamepad, with its buttons named so.
+    pub gamepad: Option<PadNames>,
     /// Matching devices present in `/sys/class/input` whose `/dev/input/event*`
     /// node returned `EACCES`.
     pub denied: Vec<String>,
@@ -75,11 +110,12 @@ pub struct Capabilities {
     pub mouse: bool,
     pub touchpad: bool,
     pub hi_res_wheel: bool,
+    pub gamepad: bool,
 }
 
 impl Capabilities {
     pub fn relevant(self) -> bool {
-        self.keyboard || self.mouse || self.touchpad
+        self.keyboard || self.mouse || self.touchpad || self.gamepad
     }
 }
 
@@ -126,7 +162,6 @@ pub fn classify_device(
     const ABS_X: usize = 0x00;
     const ABS_Y: usize = 0x01;
     const BTN_LEFT: usize = 0x110;
-    const BTN_SOUTH: usize = 0x130;
     const INPUT_PROP_POINTER: usize = 0x00;
 
     let has_key = sysfs_has_bit(ev, EV_KEY);
@@ -134,7 +169,11 @@ pub fn classify_device(
     let media = [113usize, 114, 115, 163, 164, 165, 200, 207]
         .into_iter()
         .any(|b| sysfs_has_bit(key, b));
-    let gamepad = sysfs_has_bit(key, BTN_SOUTH);
+    let gamepad = has_key
+        && gamepad::is_gamepad(
+            |b| sysfs_has_bit(key, b),
+            |a| sysfs_has_bit(ev, EV_ABS) && sysfs_has_bit(abs, a),
+        );
     let letters = has_key && alpha_count >= 10;
     let keyboard = letters || (has_key && media && !gamepad);
 
@@ -159,6 +198,8 @@ pub fn classify_device(
         mouse,
         touchpad,
         hi_res_wheel,
+        // A receiver for several devices can claim a gamepad's buttons too.
+        gamepad: gamepad && !letters && !mouse && !touchpad,
     }
 }
 
@@ -286,11 +327,19 @@ pub fn us_qwerty_text(code: KeyCode, mods: Modifiers, caps_lock: bool) -> Option
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::gamepad::{Pad, PadInfo, SteamCopies};
     use std::collections::HashMap;
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
+    /// How long after a gamepad connects Steam may take to say it has made a
+    /// copy of it.
+    const STEAM_COPY_WAIT: Duration = Duration::from_secs(1);
+
+    const EV_SYN: u16 = 0x00;
+    const SYN_DROPPED: u16 = 3;
     const EV_KEY: u16 = 0x01;
     const EV_REL: u16 = 0x02;
     const EV_ABS: u16 = 0x03;
@@ -662,6 +711,9 @@ mod linux {
         touching: bool,
         last_abs: [Option<i32>; 2],
         abs_scale: [f32; 2],
+        pad: Option<Pad>,
+        /// Names for a pad that is Steam's copy of another.
+        copied_names: Option<PadNames>,
     }
 
     impl Drop for OpenDevice {
@@ -679,6 +731,8 @@ mod linux {
         devices: HashMap<PathBuf, OpenDevice>,
         denied: BTreeSet<String>,
         rescan_needed: bool,
+        /// Look again for what Steam has made copies of.
+        rescan_at: Option<Instant>,
         was_focused: bool,
         caps_lock: bool,
         xkb: Option<XkbTranslator>,
@@ -722,13 +776,14 @@ mod linux {
                 devices: HashMap::new(),
                 denied: BTreeSet::new(),
                 rescan_needed: true,
+                rescan_at: None,
                 was_focused: true,
                 caps_lock: false,
                 xkb: XkbTranslator::new(),
                 debug,
                 warned_eacces: false,
             };
-            reader.scan_devices();
+            reader.scan_devices(&mut Vec::new());
             reader
         }
 
@@ -746,6 +801,10 @@ mod linux {
             DeviceStatus {
                 connected,
                 keyboard: self.devices.values().any(|d| d.caps.letters),
+                gamepad: self
+                    .devices
+                    .values()
+                    .find_map(|d| d.pad.as_ref().map(|p| d.copied_names.unwrap_or(p.names()))),
                 denied,
             }
         }
@@ -782,12 +841,14 @@ mod linux {
                     break;
                 }
                 self.rescan_needed = true;
+                self.rescan_at = Some(Instant::now() + STEAM_COPY_WAIT);
             }
         }
 
-        fn scan_devices(&mut self) {
+        fn scan_devices(&mut self, out: &mut Vec<KmEvent>) {
             self.rescan_needed = false;
             self.denied.clear();
+            let copies = steam_copies();
             let Ok(entries) = std::fs::read_dir("/sys/class/input") else {
                 return;
             };
@@ -799,8 +860,15 @@ mod linux {
                     continue;
                 }
                 let dev_path = PathBuf::from("/dev/input").join(&fname);
-                present.insert(dev_path.clone());
-                if self.devices.contains_key(&dev_path) {
+                if let Some(open) = self.devices.get(&dev_path) {
+                    // One Steam has copied since is closed.
+                    let read = open
+                        .pad
+                        .as_ref()
+                        .is_none_or(|p| copies.reads(&p.info, &open.name));
+                    if read {
+                        present.insert(dev_path);
+                    }
                     continue;
                 }
                 let sys_dev = entry.path().join("device");
@@ -819,6 +887,25 @@ mod linux {
                     &read("properties"),
                 );
                 if !caps.relevant() {
+                    continue;
+                }
+                let mut pad_info = caps.gamepad.then(|| {
+                    let id = |f: &str| u16::from_str_radix(read(f).trim(), 16).unwrap_or(0);
+                    let keys = read("capabilities/key");
+                    PadInfo {
+                        bus: id("id/bustype"),
+                        vendor: id("id/vendor"),
+                        product: id("id/product"),
+                        version: id("id/version"),
+                        keys: gamepad::key_codes()
+                            .filter(|&c| sysfs_has_bit(&keys, c.into()))
+                            .collect(),
+                        axes: Default::default(),
+                    }
+                });
+                if let Some(info) = &pad_info
+                    && !copies.reads(info, &raw_name)
+                {
                     continue;
                 }
                 let clean = clean_device_name(if raw_name.trim().is_empty() {
@@ -855,12 +942,24 @@ mod linux {
                 } else {
                     [1.0, 1.0]
                 };
-                if self.debug {
-                    let (kb, mouse, pad) = (caps.keyboard, caps.mouse, caps.touchpad);
+                if let Some(info) = &mut pad_info {
+                    let abs = read("capabilities/abs");
+                    info.axes = gamepad::axis_codes()
+                        .filter(|&a| sysfs_has_bit(&abs, a.into()))
+                        .filter_map(|a| abs_info(fd, a).map(|i| (a, (i.minimum, i.maximum))))
+                        .collect();
                     log::info!(
-                        "evdev attached {clean} ({dev_path:?}): kb={kb} mouse={mouse} pad={pad}"
+                        "gamepad {clean}: {:04x}:{:04x} version {:04x} bus {:x}",
+                        info.vendor,
+                        info.product,
+                        info.version,
+                        info.bus
                     );
                 }
+                if self.debug {
+                    log::info!("evdev attached {clean} ({dev_path:?}): {caps:?}");
+                }
+                present.insert(dev_path.clone());
                 self.devices.insert(
                     dev_path,
                     OpenDevice {
@@ -872,18 +971,43 @@ mod linux {
                         touching: false,
                         last_abs: [None, None],
                         abs_scale,
+                        copied_names: copies
+                            .original(&raw_name)
+                            .filter(|_| pad_info.as_ref().is_some_and(PadInfo::is_steam_copy))
+                            .map(|(vendor, _)| gamepad::copied_names(vendor)),
+                        pad: pad_info.map(Pad::new),
                     },
                 );
             }
-            self.devices.retain(|p, _| present.contains(p));
+            let gone: Vec<PathBuf> = self
+                .devices
+                .keys()
+                .filter(|p| !present.contains(*p))
+                .cloned()
+                .collect();
+            for path in gone {
+                self.close(&path, out);
+            }
+        }
+
+        fn close(&mut self, path: &Path, out: &mut Vec<KmEvent>) {
+            if let Some(dev) = self.devices.remove(path) {
+                if self.debug {
+                    let name = &dev.name;
+                    log::info!("evdev detached {name} ({path:?})");
+                }
+                let mods = self.modifiers();
+                self.release_device(dev, mods, out);
+            }
         }
 
         pub fn poll(&mut self, focused: bool) -> Vec<KmEvent> {
             self.check_inotify();
-            if self.rescan_needed {
-                self.scan_devices();
-            }
             let mut out = Vec::new();
+            let due = self.rescan_at.take_if(|at| *at <= Instant::now());
+            if self.rescan_needed || due.is_some() {
+                self.scan_devices(&mut out);
+            }
 
             if !focused && self.was_focused {
                 self.release_all(&mut out);
@@ -944,14 +1068,7 @@ mod linux {
             }
 
             for path in disconnected {
-                if let Some(dev) = self.devices.remove(&path) {
-                    if self.debug {
-                        let name = &dev.name;
-                        log::info!("evdev detached {name} ({path:?})");
-                    }
-                    let mods = self.modifiers();
-                    self.release_device(dev, mods, &mut out);
-                }
+                self.close(&path, &mut out);
             }
 
             if focused {
@@ -978,6 +1095,22 @@ mod linux {
             out: &mut Vec<KmEvent>,
             motion: &mut MotionAccum,
         ) {
+            if let Some(dev) = self.devices.get_mut(path)
+                && let Some(pad) = &mut dev.pad
+            {
+                let changes = match ev.type_ {
+                    // Presses follow their first report: a repeat is no news.
+                    EV_KEY if ev.value != 2 => pad.key(ev.code, ev.value != 0),
+                    EV_ABS => pad.axis(ev.code, ev.value),
+                    EV_SYN if ev.code == SYN_DROPPED => catch_up(dev.fd, pad),
+                    _ => Vec::new(),
+                };
+                if self.debug && !changes.is_empty() {
+                    log::info!("gamepad {changes:?}");
+                }
+                out.extend(changes.into_iter().map(KmEvent::Pad));
+                return;
+            }
             match ev.type_ {
                 EV_REL => {
                     let hi_res = self.devices.get(path).is_some_and(|d| d.caps.hi_res_wheel);
@@ -1094,6 +1227,9 @@ mod linux {
                 released_buttons.extend(std::mem::take(&mut dev.held_buttons));
                 dev.touching = false;
                 dev.last_abs = [None, None];
+                if let Some(pad) = &mut dev.pad {
+                    out.extend(pad.release().into_iter().map(KmEvent::Pad));
+                }
             }
             if let Some(xkb) = &mut self.xkb {
                 xkb.reset();
@@ -1120,7 +1256,10 @@ mod linux {
             }
         }
 
-        fn release_device(&mut self, dev: OpenDevice, mods: Modifiers, out: &mut Vec<KmEvent>) {
+        fn release_device(&mut self, mut dev: OpenDevice, mods: Modifiers, out: &mut Vec<KmEvent>) {
+            if let Some(pad) = &mut dev.pad {
+                out.extend(pad.release().into_iter().map(KmEvent::Pad));
+            }
             for code in &dev.held_buttons {
                 if let Some(button) = map_mouse_button(*code) {
                     out.push(KmEvent::MouseButton {
@@ -1158,36 +1297,65 @@ mod linux {
         })
     }
 
-    /// Touchpad axis units to mouse-like pixel counts (`EVIOCGABS`).
-    fn abs_step(fd: c_int, axis: u16) -> f32 {
-        #[repr(C)]
-        struct InputAbsInfo {
-            value: i32,
-            minimum: i32,
-            maximum: i32,
-            fuzz: i32,
-            flat: i32,
-            resolution: i32,
+    /// Asks for a pad's state after Linux dropped some of its reports, as
+    /// when a long frame left them unread: a missed let-go would leave a
+    /// button held.
+    fn catch_up(fd: c_int, pad: &mut Pad) -> Vec<PadChange> {
+        const KEY_BYTES: usize = 96;
+        let mut down = [0u8; KEY_BYTES];
+        // `_IOR('E', 0x18, char[96])`
+        let req = (0x8000_4518u32 | (KEY_BYTES as u32) << 16) as libc::Ioctl;
+        // SAFETY: `EVIOCGKEY` writes at most `KEY_BYTES` bytes, the length in
+        // `req`, into `down` on an open `evdev` descriptor.
+        let read = unsafe { libc::ioctl(fd, req, down.as_mut_ptr()) } >= 0;
+        let (keys, axes) = pad.codes();
+        let mut out = Vec::new();
+        for code in keys.into_iter().filter(|_| read) {
+            let pressed = down[usize::from(code / 8)] >> (code % 8) & 1 == 1;
+            out.extend(pad.key(code, pressed));
         }
+        for axis in axes {
+            if let Some(info) = abs_info(fd, axis) {
+                out.extend(pad.axis(axis, info.value));
+            }
+        }
+        out
+    }
+
+    /// The pads Steam has made an Xbox copy of just now.
+    fn steam_copies() -> SteamCopies {
+        std::env::var_os("SteamVirtualGamepadInfo")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or_else(SteamCopies::default, |text| SteamCopies::parse(&text))
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct InputAbsInfo {
+        value: i32,
+        minimum: i32,
+        maximum: i32,
+        fuzz: i32,
+        flat: i32,
+        resolution: i32,
+    }
+
+    fn abs_info(fd: c_int, axis: u16) -> Option<InputAbsInfo> {
         // `_IOR('E', 0x40 + axis, struct input_absinfo)` = 0x80184540 + axis
         let req = (0x8018_4540u32 + u32::from(axis)) as libc::Ioctl;
-        let mut info = InputAbsInfo {
-            value: 0,
-            minimum: 0,
-            maximum: 0,
-            fuzz: 0,
-            flat: 0,
-            resolution: 0,
-        };
+        let mut info = InputAbsInfo::default();
         // SAFETY: `EVIOCGABS` writes at most `sizeof(InputAbsInfo)` bytes into
         // `info` on an open `evdev` descriptor.
         let rc = unsafe { libc::ioctl(fd, req, &mut info) };
-        let span = (info.maximum - info.minimum).max(1) as f32;
-        if rc == 0 && span > 10.0 {
-            800.0 / span
-        } else {
-            0.25
-        }
+        (rc == 0).then_some(info)
+    }
+
+    /// Touchpad axis units to mouse-like pixel counts.
+    fn abs_step(fd: c_int, axis: u16) -> f32 {
+        abs_info(fd, axis)
+            .map(|info| (info.maximum - info.minimum) as f32)
+            .filter(|&span| span > 10.0)
+            .map_or(0.25, |span| 800.0 / span)
     }
 
     #[cfg(test)]

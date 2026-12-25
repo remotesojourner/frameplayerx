@@ -130,16 +130,18 @@ pub(crate) const GRIP: f32 = 0.7;
 const TRIGGER: f32 = 0.7;
 const STICK: f32 = 0.75;
 const STICK_RELEASE: f32 = 0.35;
+/// Points a full push scrolls a list by each second.
+pub(crate) const SCROLL_SPEED: f32 = 900.0;
 /// A thumbstick that seeks skips when let go within this long, and held
 /// longer moves along the seek bar.
-const SCRUB_DELAY: f32 = 0.4;
+pub(crate) const SCRUB_DELAY: f32 = 0.4;
 /// How long that thumbstick can be in the middle, on its way to the other
 /// side, before it counts as let go.
-const SCRUB_TURN: f32 = 0.15;
+pub(crate) const SCRUB_TURN: f32 = 0.15;
 /// Stick deflection before a continuous action (tilt, volume...) starts.
 const STICK_HOLD: f32 = 0.5;
-pub(crate) const REPEAT_DELAY: f32 = 0.5;
-pub(crate) const REPEAT_EVERY: f32 = 0.35;
+const REPEAT_DELAY: f32 = 0.5;
+const REPEAT_EVERY: f32 = 0.35;
 /// A grip held above this share of [`GRIP`] still holds what it took.
 pub(crate) const GRIP_HOLD: f32 = 0.6;
 /// Thumbstick deflection before pushing or pulling what a hand holds starts.
@@ -147,6 +149,27 @@ pub(crate) const PUSH_DEADZONE: f32 = 0.2;
 /// A full push sends what you hold this many times further each second; a
 /// full pull brings it as much nearer, the same near or far.
 const PUSH_PER_SECOND: f32 = 2.0;
+
+/// What is held repeats as it goes from `from` to `to` seconds held: after
+/// [`REPEAT_DELAY`], then every [`REPEAT_EVERY`].
+pub(crate) fn repeats(from: f32, to: f32) -> bool {
+    let fires = |t: f32| {
+        if t < REPEAT_DELAY {
+            -1.0
+        } else {
+            ((t - REPEAT_DELAY) / REPEAT_EVERY).floor()
+        }
+    };
+    fires(to) > fires(from)
+}
+
+/// How far a thumbstick at `v` pushes along the seek bar (see
+/// [`Cmd::Scrub`]).
+pub(crate) fn scrub_push(v: f32) -> f32 {
+    ((v.abs() - STICK_RELEASE) / (1.0 - STICK_RELEASE))
+        .clamp(0.0, 1.0)
+        .copysign(v)
+}
 
 /// `distance` after a thumbstick held at `stick` (forward positive) for `dt`
 /// seconds pushes it away, or pulls it in.
@@ -409,15 +432,11 @@ impl Controls {
                     Axis::StickX | Axis::GripX => s.x,
                     Axis::StickY | Axis::GripY => s.y,
                 };
-                let push = ((v.abs() - STICK_RELEASE) / (1.0 - STICK_RELEASE)).clamp(0.0, 1.0);
-                let middle = if push > 0.0 { 0.0 } else { middle + ctx.dt };
+                let push = scrub_push(v);
+                let middle = if push != 0.0 { 0.0 } else { middle + ctx.dt };
                 let on = playing && middle < SCRUB_TURN;
                 self.scrub = on.then_some((i, axis, middle));
-                out.push(if on {
-                    Cmd::Scrub(push.copysign(v))
-                } else {
-                    Cmd::ScrubEnd
-                });
+                out.push(if on { Cmd::Scrub(push) } else { Cmd::ScrubEnd });
                 continue;
             }
             // A hand holding something pushes it back or pulls it in, and its
@@ -544,15 +563,7 @@ impl Controls {
         }
         let t2 = t + dt;
         *held = (dir, t2);
-        // Fire each time the hold crosses delay + k * interval.
-        let fires = |t: f32| {
-            if t < REPEAT_DELAY {
-                -1.0
-            } else {
-                ((t - REPEAT_DELAY) / REPEAT_EVERY).floor()
-            }
-        };
-        (repeat && fires(t2) > fires(t)).then_some(dir)
+        (repeat && repeats(t, t2)).then_some(dir)
     }
 }
 

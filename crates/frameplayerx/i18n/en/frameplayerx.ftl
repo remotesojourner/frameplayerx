@@ -2000,9 +2000,9 @@ settings-download-card = { $card } · { $size } free
 settings-download-card-out = { $card } · not inserted
 ## Settings › Bluetooth and USB
 
-# Short: a settings tab for keyboards, mice, trackpads and media remotes plugged in by USB or paired over Bluetooth.
+# Short: a settings tab for keyboards, mice, trackpads, media remotes and gamepads plugged in by USB or paired over Bluetooth.
 settings-bluetooth-usb = Bluetooth and USB
-# Heading over the connected keyboards, mice and remotes.
+# Heading over the connected keyboards, mice, remotes and gamepads.
 settings-km-devices = Devices
 settings-km-connected = Connected · { $devices }
 settings-km-none = None connected · Pair one in Steam Settings › Bluetooth, or plug it in by USB
@@ -2023,14 +2023,23 @@ settings-km-alt-drag = Hold Alt + left drag
 settings-km-alt-drag-desc = Move a panel, or swing a flat screen round you
 # Heading over the view and panel shortcuts.
 settings-km-view-panels = View and panels
-# Short: a button to add a key or mouse button for an action.
-settings-km-bind = Add key
-# Shown on a shortcut row while waiting for a key or mouse button.
-settings-km-press-input = Press a key or mouse button…
-# Shown when an action has no keys or mouse buttons assigned.
+# Shown on a shortcut row while waiting for a key, a mouse button or a gamepad button.
+settings-km-press-input = Press a key, mouse button or gamepad button…
+# Shown when an action has no keys or buttons assigned.
 settings-km-unbound = None
 # Toast when assigning $input removes it from $action.
 toast-km-rebound = Moved { $input } from { $action }
+
+# Short: the buttons of a PlayStation gamepad, by the shape on them.
+pad-cross = Cross
+pad-circle = Circle
+pad-square = Square
+pad-triangle = Triangle
+# Short: a gamepad's sticks; an arrow after it says which way one is pushed.
+pad-left-stick = Left stick
+pad-right-stick = Right stick
+# Short: a button of a gamepad FramePlayerX has no name for, by its number.
+pad-button = Button { $number }
 # Toast when changing playback speed ($speed is 0.5, 1, 1.25…).
 toast-speed = Speed { $speed }×
 

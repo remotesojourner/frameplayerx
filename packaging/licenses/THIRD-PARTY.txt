@@ -61,6 +61,15 @@ Ubuntu Light, Hack, Noto Emoji and emoji-icon-font, which egui builds in as
   License 1.1 and MIT; texts in rust-crates-extra.txt.
   Source: https://github.com/emilk/egui (crates/epaint_default_fonts)
 
+Gamepad data embedded in the frameplayerx binary:
+
+SDL_GameControllerDB, which says which button is which on each gamepad:
+  Copyright (C) 1997-2025 Sam Lantinga and contributors
+  Licence: zlib licence, text in SDL_GameControllerDB-LICENSE.txt. Changed:
+  only its entries for Linux are kept
+  (crates/frameplayerx/assets/gamecontrollerdb.txt).
+  Source: https://github.com/mdqinc/SDL_GameControllerDB
+
 Sound data embedded in the frameplayerx binary:
 
 SADIE II database, subject D1 (Neumann KU 100 dummy head): Copyright 2018

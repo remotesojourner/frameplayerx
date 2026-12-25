@@ -653,7 +653,8 @@ pub fn beside_a_real_one(
         presses: Vec::new(),
     };
     let composes = own.method.is_some();
-    let (back, shortcut) = (own.switch.unwrap_or_default(), SWITCH_KEY.label());
+    let back = own.switch.unwrap_or_default();
+    let shortcut = SWITCH_KEY.label(Default::default());
     let switch = if layout.method.is_some() { "EN" } else { back };
     let switch = format!("{switch}   {shortcut}");
     let mut show = false;

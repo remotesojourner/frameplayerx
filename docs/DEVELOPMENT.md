@@ -371,11 +371,18 @@ this version doesn't know, is written back on the next save unless the user has
 changed it since (`fp_core::unread`). `sources.json` keeps unknown entries and
 fields the same way.
 
-### Keyboards and typing
+### Keyboards, gamepads and typing
 
-- `evdev.rs` reads Bluetooth and USB keyboards, mice and media remotes from
-  `/dev/input`, with libxkbcommon for the layout set in Desktop Mode.
-  `mouse.rs` and `km_bindings.rs` turn them into the pointer and shortcuts.
+- `evdev.rs` reads Bluetooth and USB keyboards, mice, media remotes and
+  gamepads from `/dev/input`, with libxkbcommon for the layout set in Desktop
+  Mode. `mouse.rs` and `km_bindings.rs` turn them into the pointer and
+  shortcuts.
+- `gamepad.rs` works out which button is which: from the pad's Linux driver if
+  it names them, or else from SDL_GameControllerDB, whose Linux entries
+  `tools/update-gamepads.sh` fetches. Steam can make an Xbox copy of a pad, and
+  then only the copy is read, or each press would count twice.
+- With no gamepad at hand, the preview's `gamepad` and `pad` commands press its
+  buttons, and Linux's `uinput` can make one for `evdev.rs` to read.
 - The on-screen keyboard (`ui/keyboard.rs`) takes its keys from
   `ui/keyboard_layouts.rs`. A test fails when an interface language has none.
 - Chinese and Japanese go through `app/typing.rs` to `ime.rs`, which runs a

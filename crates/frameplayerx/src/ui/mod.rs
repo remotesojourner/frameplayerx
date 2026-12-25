@@ -1056,10 +1056,10 @@ pub struct UiState {
     pub remap_open: Option<RemapSlot>,
     /// Settings > Controller shows what the buttons do with the grip held.
     pub remap_grip: bool,
-    /// The Settings › Bluetooth and USB action waiting for a key or mouse
-    /// button.
+    /// The Settings › Bluetooth and USB action waiting for a key, mouse
+    /// button or gamepad button.
     pub km_listening: Option<crate::km_bindings::KeyAction>,
-    /// Connected keyboards and mice as last polled.
+    /// Connected keyboards, mice and gamepads as last polled.
     pub km_status: crate::evdev::DeviceStatus,
     /// The subtitle languages are listed in Settings › Sound and subtitles.
     pub languages_open: bool,
