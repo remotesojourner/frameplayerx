@@ -41,6 +41,7 @@ use fp_media::{PlayerState, VideoFrame};
 use fp_render::{QuadDraw, Renderer, VideoParams};
 use fp_xr::Hand;
 use glam::{Mat4, Quat, Vec2, Vec3};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -317,6 +318,8 @@ pub struct App {
     /// The headset was off last frame ([`FrameInput::headset_off`]).
     headset_off: bool,
     jobs: Jobs<Job>,
+    /// What tells the scan of each share being scanned to give up.
+    share_scans: HashMap<String, Arc<AtomicBool>>,
     folder_play_all: Option<FolderPlayAll>,
     anchor: Option<Mat4>,
     cinema: frame::Cinema,
@@ -596,6 +599,7 @@ impl App {
             open_hidden: false,
             headset_off: false,
             jobs: Jobs::new(),
+            share_scans: HashMap::new(),
             folder_play_all: None,
             anchor: None,
             cinema: frame::Cinema::default(),

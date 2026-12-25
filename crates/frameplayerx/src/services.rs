@@ -1212,6 +1212,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         };
         let opener = Opener::new();
         let old = [SourceConfig::Http(config.clone())];
@@ -1325,6 +1326,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::Http(fp_sources::HttpConfig {
                 id: "http".into(),
@@ -1333,6 +1335,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::Dlna(fp_sources::DlnaConfig {
                 id: "dlna".into(),
@@ -1351,6 +1354,7 @@ mod tests {
                 path: String::new(),
                 credentials: None,
                 parallel_downloads: true,
+                library: false,
             }),
             SourceConfig::Sftp(fp_sources::SftpConfig {
                 id: "sftp".into(),
@@ -1363,6 +1367,7 @@ mod tests {
                 key_passphrase: String::new(),
                 host_key: None,
                 parallel_downloads: true,
+                library: false,
             }),
             SourceConfig::HereSphere(fp_sources::FeedConfig {
                 id: "hs".into(),

@@ -4,10 +4,10 @@
 //!   threads). Open with [`Library::open`] or [`Library::open_in_memory`].
 //!   The schema is versioned with `PRAGMA user_version` and migrated forward
 //!   on open; the file uses WAL journaling.
-//! - Indexing: [`Library::scan_folder`] for local folders (incremental,
-//!   side-file aware, marks vanished files missing) and
-//!   [`Library::upsert_entry`] for entries from remote sources. Neither ever
-//!   overwrites user data.
+//! - Indexing: [`Library::scan_folder`] for local folders and
+//!   [`Library::scan_source`] for network ones (incremental, side-file aware,
+//!   mark vanished files missing), and [`Library::upsert_entry`] for entries
+//!   from remote sources. None ever overwrites user data.
 //! - Reading: [`Library::search`] with a [`Query`] (forgiving ranked free
 //!   text plus filters and sorting), [`Library::continue_watching`],
 //!   [`Library::recently_added`], [`Library::get`].
@@ -49,7 +49,8 @@ pub use record::{
     PlaylistId, ProjectionKind, SessionId, TagCount, TimedTrack, TrackTiming,
 };
 pub use scan::{
-    SCRIPT_AXES, ScanError, ScanOptions, ScanPhase, ScanProgress, ScanReport, script_axis,
+    SCRIPT_AXES, ScanError, ScanOptions, ScanPhase, ScanProgress, ScanReport, SourceScan,
+    is_skipped_on_server, script_axis,
 };
 pub use schema::SCHEMA_VERSION;
 pub use user_subtitles::{

@@ -510,6 +510,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert_eq!(s.display_location(None).as_deref(), Some("http://nas/vr"));
@@ -532,6 +533,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert_eq!(
@@ -549,6 +551,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert_eq!(s.root(), "http://nas/vr/");
@@ -562,6 +565,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads: false,
+                library: false,
             })
             .is_err()
         );

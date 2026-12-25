@@ -42,6 +42,20 @@ fn request_source(library: &Library, req: &OpenRequest) -> Option<String> {
         })
 }
 
+/// The key an SFTP server shows in place of the one trusted for it, if that
+/// is what is wrong.
+pub(super) fn new_key(e: &fp_sources::Error) -> Option<ui::ServerKey> {
+    match e {
+        fp_sources::Error::HostKeyChanged {
+            key, fingerprint, ..
+        } => Some(ui::ServerKey {
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+        }),
+        _ => None,
+    }
+}
+
 impl App {
     /// Whether source `id` has a PIN and is not unlocked.
     pub(super) fn source_locked(&self, id: &str) -> bool {
@@ -187,17 +201,8 @@ impl App {
                 }
                 e
             });
-            let mut new_key = None;
+            let new_key = result.as_ref().err().and_then(new_key);
             let result = result.map_err(|e| {
-                if let fp_sources::Error::HostKeyChanged {
-                    key, fingerprint, ..
-                } = &e
-                {
-                    new_key = Some(ui::ServerKey {
-                        key: key.clone(),
-                        fingerprint: fingerprint.clone(),
-                    });
-                }
                 let removable = source == crate::services::REMOVABLE_SOURCE;
                 match e {
                     fp_sources::Error::NotInserted => tr!("source-not-inserted").to_string(),
@@ -217,7 +222,7 @@ impl App {
     }
 
     /// Trusts `key` for SFTP source `source` in place of the one it had, and
-    /// lists the folder on screen again.
+    /// asks again for what is on screen.
     pub(super) fn trust_key(&mut self, source: String, key: String) {
         if self.source_locked(&source) {
             self.ask_pin(&source);
@@ -239,18 +244,23 @@ impl App {
                 error = e
             ));
         }
-        let location = self
-            .ui
-            .folder_mut()
-            .filter(|b| b.source == source)
-            .and_then(|b| b.location.clone());
-        self.browse(source, location);
+        let library = self
+            .source_config(&source)
+            .is_some_and(fp_sources::SourceConfig::is_library);
+        if library {
+            self.scan_source(&source, false, false);
+        }
+        let folder = self.ui.folder_mut().filter(|b| b.source == source);
+        if !library || folder.is_some() {
+            let location = folder.and_then(|b| b.location.clone());
+            self.browse(source, location);
+        }
     }
 
-    /// Opens a source at its top in the browser its kind gets: the
-    /// headset's videos and folders, a Jellyfin/Emby client, a feed's
-    /// scenes, or folders. One with filters is as it was left (see
-    /// [`UiState::keep_source`]).
+    /// Opens a source at its top in the browser its kind gets: the videos
+    /// and folders of a library, on the headset or a share, a Jellyfin/Emby
+    /// client, a feed's scenes, or folders. One with filters is as it was
+    /// left (see [`UiState::keep_source`]).
     pub(super) fn open_source(&mut self, source: String) {
         self.ui.close_details_on(Screen::Sources);
         self.ui.pin_form = None;
@@ -277,10 +287,10 @@ impl App {
             self.ask_pin(&source);
             return;
         }
-        let Some(kind) = self
+        let Some((kind, library)) = self
             .services
             .source_config(&source)
-            .map(fp_sources::SourceConfig::kind)
+            .map(|c| (c.kind(), c.is_library()))
         else {
             self.ui.toast(tr!("source-not-available"));
             return;
@@ -294,6 +304,16 @@ impl App {
             page,
         };
         match kind {
+            _ if library => {
+                let mut l = match left {
+                    Some(SourcePage::Library(l)) => l,
+                    _ => ui::local::LibraryView::new(&source),
+                };
+                l.grid.results = None;
+                self.ui.source = Some(view(SourcePage::Library(l)));
+                // New files show up without a restart.
+                self.scan_source(&source, false, false);
+            }
             fp_sources::SourceKind::MediaBrowser | fp_sources::SourceKind::Plex => {
                 let mut j = match left {
                     Some(SourcePage::Catalog(j)) => j,
@@ -313,16 +333,6 @@ impl App {
                 f.loading = true;
                 self.ui.source = Some(view(SourcePage::Feed(f)));
                 self.apply(Action::FeedLoad { source });
-            }
-            fp_sources::SourceKind::Library => {
-                let mut l = match left {
-                    Some(SourcePage::Library(l)) => l,
-                    _ => ui::local::LibraryView::new(&source),
-                };
-                l.grid.results = None;
-                self.ui.source = Some(view(SourcePage::Library(l)));
-                // New files show up without a restart.
-                self.scan_libraries(|l| l.id == source, false, false);
             }
             _ => {
                 self.ui.source = Some(view(SourcePage::Folders(Browse {
@@ -712,20 +722,22 @@ impl App {
     /// Scans library `source` now, saying how it went; `force` makes its
     /// thumbnails again.
     pub(super) fn rescan(&mut self, source: &str, force: bool) {
-        let Some(fp_sources::SourceConfig::Library(l)) = self.source_config(source) else {
+        let Some(cfg) = self.source_config(source).filter(|c| c.is_library()) else {
             return;
         };
-        if !crate::libraries::present(l) {
+        if let fp_sources::SourceConfig::Library(l) = cfg
+            && !crate::libraries::present(l)
+        {
             let card = l.card.as_ref().map_or("", |c| c.label.as_str());
             self.ui
                 .toast(tr!("scan-insert-card", card = card, name = l.name.as_str()));
             return;
         }
         if self.ui.scans.contains_key(source) {
-            self.ui.toast(tr!("scan-busy", name = l.name.as_str()));
+            self.ui.toast(tr!("scan-busy", name = cfg.name()));
             return;
         }
-        self.scan_libraries(|l| l.id == source, force, true);
+        self.scan_source(source, force, true);
     }
 
     // ---- editing sources ----
@@ -858,6 +870,11 @@ impl App {
             ) => old.root() != new.root(),
             _ => false,
         };
+        let scanning = self.stop_share_scan(&id);
+        let before = self
+            .source_config(&id)
+            .filter(|c| c.share_library() == Some(true))
+            .map(fp_sources::SourceConfig::address);
         let list = self
             .services
             .source_configs
@@ -874,7 +891,20 @@ impl App {
             {
                 log::warn!("letting go of the videos of {id}: {e}");
             }
-            self.scan_libraries(|l| l.id == id, false, false);
+            self.scan_source(&id, false, false);
+        }
+        match cfg.share_library() {
+            Some(true) if scanning || before.as_ref().is_none_or(|a| *a != cfg.address()) => {
+                self.scan_source(&id, false, false);
+            }
+            // Nothing its folders show goes with the switch.
+            Some(false) if before.is_some() => {
+                if let Err(e) = self.services.library.forget_waiting(&id) {
+                    log::warn!("letting go of the waiting videos of {id}: {e}");
+                }
+                self.ui.invalidate();
+            }
+            _ => {}
         }
         let saved = match change.errors.into_iter().find(|e| e.id == id) {
             Some(e) => {
@@ -910,6 +940,7 @@ impl App {
             self.settings.home_server = None;
         }
         self.ui.unlocked_sources.remove(id);
+        self.stop_share_scan(id);
         self.close_source_view(id);
         let _ = std::fs::remove_file(fp_sources::FeedLibrary::cache_path(id));
         // Its downloads are found while their videos still say whose they

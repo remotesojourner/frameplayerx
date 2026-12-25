@@ -1,6 +1,6 @@
 //! The [`Library`] handle: opening, reading and changing media rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -36,6 +36,14 @@ fn pending_sql(thumbnails: bool) -> String {
         on_inserted_cards()
     )
 }
+
+/// SQL true for videos whose source isn't in the JSON list `?1`, of a media
+/// table aliased `m`.
+const NOT_SILENT: &str = "m.source_id NOT IN (SELECT value FROM json_each(?1))";
+
+/// SQL true for videos in the JSON list of ids `?2`, of a media table aliased
+/// `m`.
+const UNANSWERED: &str = "m.id IN (SELECT value FROM json_each(?2))";
 
 /// SQL true for videos [`MediaRecord::partly_watched`] is true for, of a
 /// media table aliased `m`.
@@ -388,6 +396,10 @@ pub(crate) fn json_opt<T: serde::Serialize>(value: Option<&T>) -> Result<Option<
     value.map(json).transpose()
 }
 
+fn ids<'a>(ids: impl Iterator<Item = &'a MediaId>) -> Vec<i64> {
+    ids.map(|id| id.0).collect()
+}
+
 fn finite(value: f64, what: &str) -> Result<f64> {
     if value.is_finite() {
         Ok(value)
@@ -448,7 +460,7 @@ pub(crate) fn get_by_location_conn(
 
 /// Records for `ids`, in the order given; ids that do not exist are skipped.
 pub(crate) fn get_many(conn: &Connection, ids: &[MediaId]) -> Result<Vec<MediaRecord>> {
-    let mut by_id = std::collections::HashMap::with_capacity(ids.len());
+    let mut by_id = HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(500) {
         let placeholders = vec!["?"; chunk.len()].join(",");
         let sql = format!("SELECT {MEDIA_COLUMNS} FROM media m WHERE m.id IN ({placeholders})");
@@ -1460,6 +1472,25 @@ impl Library {
         })
     }
 
+    /// Deletes the videos of `source_id` no picture was made of, unless they
+    /// were played or carry something the user set, for a share that is no
+    /// library any more: the worker would go on reading them from it. Returns
+    /// how many were deleted.
+    pub fn forget_waiting(&self, source_id: &str) -> Result<usize> {
+        self.in_tx(|c| {
+            let n = c.execute(
+                &format!(
+                    "DELETE FROM media WHERE id IN (
+                         SELECT m.id FROM media m
+                         WHERE {NOTHING_KEPT} AND m.thumbnail IS NULL AND m.source_id = ?1)"
+                ),
+                [source_id],
+            )?;
+            prune_tags(c)?;
+            Ok(n)
+        })
+    }
+
     /// Leaves the videos of `source_id` without a source, for a library
     /// whose folder changed: its next scan takes back those still in it.
     /// Returns how many there were.
@@ -1476,21 +1507,56 @@ impl Library {
 
     /// Videos the metadata worker still has to probe: not missing, not
     /// failed, not on a card that is out, and not yet probed, or without any
-    /// picture when it makes `thumbnails`. Oldest first.
+    /// picture when it makes `thumbnails`. Those on the headset and its cards
+    /// first, as they are the quickest, then those already played, then the
+    /// oldest.
     pub fn pending_metadata(&self, limit: usize, thumbnails: bool) -> Result<Vec<MediaRecord>> {
-        let sql = format!("WHERE {} ORDER BY m.id LIMIT ?1", pending_sql(thumbnails));
-        self.with(|c| query_records(c, &sql, [limit_i64(limit)]))
+        self.pending_of(limit, thumbnails, &HashSet::new(), &HashMap::new())
+    }
+
+    /// [`Library::pending_metadata`] without the videos of `silent` sources,
+    /// and with those `unanswered` before at the end.
+    pub(crate) fn pending_of(
+        &self,
+        limit: usize,
+        thumbnails: bool,
+        silent: &HashSet<String>,
+        unanswered: &HashMap<MediaId, u32>,
+    ) -> Result<Vec<MediaRecord>> {
+        let sql = format!(
+            "WHERE {} AND {NOT_SILENT}
+             ORDER BY {UNANSWERED}, NOT (m.location LIKE '/%' OR m.location LIKE 'volume:%'),
+                 m.last_played IS NULL, m.id
+             LIMIT ?3",
+            pending_sql(thumbnails)
+        );
+        let params = params![
+            json(silent)?,
+            json(&ids(unanswered.keys()))?,
+            limit_i64(limit)
+        ];
+        self.with(|c| query_records(c, &sql, params))
     }
 
     /// Number of rows [`Library::pending_metadata`] would return without a
     /// limit.
     pub fn pending_metadata_count(&self, thumbnails: bool) -> Result<usize> {
+        self.pending_count_of(thumbnails, &HashSet::new())
+    }
+
+    /// Number of rows [`Library::pending_of`] would return without a limit.
+    pub(crate) fn pending_count_of(
+        &self,
+        thumbnails: bool,
+        silent: &HashSet<String>,
+    ) -> Result<usize> {
         let sql = format!(
-            "SELECT COUNT(*) FROM media m WHERE {}",
+            "SELECT COUNT(*) FROM media m WHERE {} AND {NOT_SILENT}",
             pending_sql(thumbnails)
         );
+        let silent = json(silent)?;
         self.with(|c| {
-            let n: i64 = c.query_row(&sql, [], |r| r.get(0))?;
+            let n: i64 = c.query_row(&sql, [silent], |r| r.get(0))?;
             Ok(n.max(0) as usize)
         })
     }
@@ -1510,16 +1576,28 @@ impl Library {
     }
 
     /// Partly watched videos whose frame at the resume position is still
-    /// to be made, most recently played first.
-    pub fn pending_resume_thumbnails(&self, limit: usize) -> Result<Vec<MediaRecord>> {
+    /// to be made, most recently played first, without those of `silent`
+    /// sources and with those `unanswered` before at the end.
+    pub(crate) fn pending_resume_thumbnails(
+        &self,
+        limit: usize,
+        silent: &HashSet<String>,
+        unanswered: &HashMap<MediaId, u32>,
+    ) -> Result<Vec<MediaRecord>> {
         let sql = format!(
             "WHERE m.missing = 0 AND {}
                AND (m.resume_thumbnail_at IS NULL OR m.resume_thumbnail_at <> m.resume_position){}
-             ORDER BY m.last_played DESC, m.id DESC LIMIT ?1",
+               AND {NOT_SILENT}
+             ORDER BY {UNANSWERED}, m.last_played DESC, m.id DESC LIMIT ?3",
             partly_watched_sql(),
             on_inserted_cards()
         );
-        self.with(|c| query_records(c, &sql, [limit_i64(limit)]))
+        let params = params![
+            json(silent)?,
+            json(&ids(unanswered.keys()))?,
+            limit_i64(limit)
+        ];
+        self.with(|c| query_records(c, &sql, params))
     }
 
     /// Stores the frame made for `rec` at its resume position; `None` when
@@ -2666,5 +2744,59 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(lib.sources().unwrap(), vec![("local".to_string(), 100)]);
+    }
+
+    #[test]
+    fn a_share_that_is_no_library_any_more_lets_go_of_what_waits_for_a_picture() {
+        let lib = lib();
+        let add =
+            |name: &str, source: &str| lib.upsert(&MediaUpsert::new(name, source)).unwrap().id;
+        let [waiting, pictured, favorite, elsewhere] = [
+            ("nas/waiting.mp4", "nas"),
+            ("nas/pictured.mp4", "nas"),
+            ("nas/favorite.mp4", "nas"),
+            ("pc/waiting.mp4", "pc"),
+        ]
+        .map(|(name, source)| add(name, source));
+        lib.set_favorite(favorite, true).unwrap();
+        let picture = StoredProbe {
+            duration: None,
+            width: None,
+            height: None,
+            video_codec: None,
+            detected: detect_name("pictured.mp4"),
+            thumbnail: Some("/cache/1.jpg".into()),
+            error: None,
+        };
+        let record = lib.get(pictured).unwrap().unwrap();
+        assert!(lib.store_probe(&record, &picture).unwrap());
+        assert_eq!(lib.forget_waiting("nas").unwrap(), 1);
+        let left =
+            [waiting, pictured, favorite, elsewhere].map(|id| lib.get(id).unwrap().is_some());
+        assert_eq!(left, [false, true, true, true]);
+    }
+
+    #[test]
+    fn the_headsets_videos_are_probed_before_a_servers() {
+        let lib = lib();
+        for (location, source) in [
+            ("source://source/nas/smb/a%2Emp4", "nas"),
+            ("source://source/nas/smb/b%2Emp4", "nas"),
+            ("/home/deck/c.mp4", "local"),
+        ] {
+            lib.upsert(&MediaUpsert::new(location, source)).unwrap();
+        }
+        let played = lib
+            .get_by_location("source://source/nas/smb/b%2Emp4")
+            .unwrap()
+            .unwrap();
+        lib.start_playback(played.id).unwrap();
+        let names: Vec<String> = lib
+            .pending_metadata(10, true)
+            .unwrap()
+            .iter()
+            .map(|r| r.file_name().into_owned())
+            .collect();
+        assert_eq!(names, ["c.mp4", "b.mp4", "a.mp4"]);
     }
 }

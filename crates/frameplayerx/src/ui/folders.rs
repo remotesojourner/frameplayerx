@@ -22,7 +22,7 @@ pub enum PlayAllStatus {
 
 /// Asks whether to trust the key an SFTP server showed in place of the one
 /// it had.
-fn new_key_card(ui: &mut egui::Ui, v: &mut View, source: &str, new: &ServerKey) {
+pub(super) fn new_key_card(ui: &mut egui::Ui, v: &mut View, source: &str, new: &ServerKey) {
     widgets::card(ui, |ui| {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 14))

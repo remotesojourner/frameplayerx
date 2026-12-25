@@ -867,6 +867,7 @@ mod tests {
             path: "old-root".into(),
             credentials: None,
             parallel_downloads: true,
+            library: false,
         };
         let before = SmbSource::new(&original).unwrap();
         let stable = before
@@ -925,6 +926,7 @@ mod tests {
             path: String::new(),
             credentials: None,
             parallel_downloads: true,
+            library: false,
         };
         let before = SmbSource::new(&config).unwrap();
         let stable = before
@@ -1017,6 +1019,7 @@ mod tests {
             path: "vr/new".into(),
             credentials: Some(Credentials::new("bob", "hunter2")),
             parallel_downloads: true,
+            library: false,
         }
     }
 

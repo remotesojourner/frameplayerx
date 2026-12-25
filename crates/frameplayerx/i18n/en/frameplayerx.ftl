@@ -841,6 +841,8 @@ source-folders-library = Browse by folder
 source-folders-library-desc = Adds Folders to the server's libraries: everything in them as the folders on the server, a folder at a time.
 # The same on a Jellyfin or Emby server's form. "Dashboard › Libraries › Display" is where Jellyfin has the setting.
 source-folders-library-jellyfin-desc = Adds Folders to the server's libraries: everything in them as the folders on the server, a folder at a time. On Jellyfin, this has no effect if the server's own folder view is on (Dashboard › Libraries › Display), as Folders already shows.
+# Under the Library switch (source-kind-library) on the form of an SMB, SFTP, NFS, WebDAV or HTTP source.
+source-share-library-desc = Shows the videos from all its folders in one place, with thumbnails, filters and sorting; the folders stay too. It reads part of every video to do that, which can take a while.
 # A switch on a folder source's form, with the number beside it and the description below.
 source-play-all-limit = Limit videos from subfolders
 source-play-all-limit-desc = The most videos taken from subfolders, by Play all or by Queue all with Include subfolders. Off, it takes them all, and Cancel stops it.
@@ -927,6 +929,8 @@ source-name-hint = Optional
 source-edit-title = Edit { $name }
 # $other is another library's name.
 source-library-overlap = This folder is in { $other }, or holds it
+# On the form that adds a library; Library is the switch named source-kind-library.
+source-library-network = For videos on your network, pick SMB, SFTP, NFS, WebDAV or HTTP instead and turn on Library there.
 quick-connect-authorized-desc = Authorized with server.
 # Keep Quick Connect: it is Jellyfin's name for it.
 quick-connect-authorized = Quick Connect authorized
@@ -1391,6 +1395,8 @@ local-not-inserted-title = Not inserted
 local-not-inserted-desc = Insert the card or drive to see its videos.
 local-empty = No videos here yet
 local-empty-usb-desc = Copy some into this folder from a USB drive.
+# Under local-empty, for a server's folders.
+local-empty-share-desc = None were found in its folders.
 local-no-drives = None inserted
 source-not-available = That source is not available
 source-not-inserted = The microSD card or USB drive this is on is not inserted.
