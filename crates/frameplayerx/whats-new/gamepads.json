@@ -1,0 +1,11 @@
+{
+  "kind": "feat",
+  "en": "Gamepads now work: connect an Xbox, PlayStation or other gamepad over Bluetooth or USB to play, pause, seek and change the volume. With hands-free navigation on, point with your head and pull a trigger to press buttons.",
+  "de": "Gamepads funktionieren jetzt: Verbinden Sie ein Xbox-, PlayStation- oder anderes Gamepad über Bluetooth oder USB, um abzuspielen, anzuhalten, zu spulen und die Lautstärke zu ändern. Ist die freihändige Bedienung an, zeigen Sie mit dem Kopf auf eine Schaltfläche und drücken sie mit einem Trigger.",
+  "es": "Los gamepads ya funcionan: conecta uno de Xbox, de PlayStation u otro por Bluetooth o USB para reproducir, pausar, avanzar o retroceder y cambiar el volumen. Con la navegación sin manos activada, apunta con la cabeza y aprieta un gatillo para pulsar los botones.",
+  "fr": "Les manettes de jeu fonctionnent désormais : connectez une manette Xbox, PlayStation ou autre en Bluetooth ou en USB pour lire, mettre en pause, avancer ou reculer et régler le volume. Avec la navigation mains libres activée, visez avec la tête et appuyez sur une gâchette pour presser les boutons.",
+  "pl": "Pady już działają: podłącz pada Xbox, PlayStation lub innego przez Bluetooth albo USB, aby odtwarzać, wstrzymywać, przewijać i zmieniać głośność. Gdy włączona jest obsługa bez użycia rąk, wskazuj głową i naciskaj przyciski spustem.",
+  "ja": "ゲームパッドが使えるようになりました。Xbox、PlayStation などのゲームパッドを Bluetooth か USB で接続すると、再生、一時停止、シーク、音量の変更ができます。ハンズフリー操作がオンのときは、頭で指してトリガーを引くとボタンを押せます。",
+  "zh-CN": "现在可以使用手柄了：通过蓝牙或 USB 连接 Xbox、PlayStation 或其他手柄，即可播放、暂停、快进快退和调节音量。开启免手持操作后，用头部指向，再扣动扳机即可按下按钮。",
+  "zh-TW": "現在可以使用手把了：透過藍牙或 USB 連接 Xbox、PlayStation 或其他手把，即可播放、暫停、快轉倒轉和調整音量。開啟免手持操作後，用頭部指向，再扣下扳機即可按下按鈕。"
+}

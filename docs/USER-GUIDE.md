@@ -937,13 +937,15 @@ recenter, and the thumbstick on menus and sliders.
 
 ### Bluetooth and USB devices
 
-Pair a Bluetooth keyboard, mouse, trackpad or media remote in **Steam Settings
-› Bluetooth**, or plug one in by USB. FramePlayerX picks it up right away.
+Pair a Bluetooth keyboard, mouse, trackpad, media remote or
+[gamepad](#gamepads) in **Steam Settings › Bluetooth**, or plug one in by USB.
+FramePlayerX picks it up right away.
 
 **Settings › Bluetooth and USB** has the mouse's **Pointer speed**, what its
 wheel does over a video (**Volume** to begin with) and **Natural scrolling**.
-To change a shortcut, press **Add key** beside an action, then the key or mouse
-button. A chip's **×** removes it, and **Reset to defaults** puts them all back.
+To change a shortcut, press **Add** beside an action, then the key, mouse
+button or gamepad button. A chip's **×** removes it, and **Reset to defaults**
+puts them all back.
 
 | Shortcut | What it does |
 |---|---|
@@ -979,6 +981,36 @@ button. A chip's **×** removes it, and **Reset to defaults** puts them all back
 
 Move a controller to go back to its ray, and nudge the mouse to bring its dot
 back.
+
+### Gamepads
+
+Xbox and PlayStation gamepads, and most others, work as the headset's own
+controllers do:
+
+| Xbox | PlayStation | What it does |
+|---|---|---|
+| `A` | Cross | Play / pause |
+| `B` | Circle | Back |
+| `X` / `Y` | Square / Triangle | Previous / next video |
+| `LB` / `RB` | `L1` / `R1` | Back / forward 1 minute |
+| `LT` or `RT` | `L2` or `R2` | Click; on empty space, show or hide the controls |
+| Right stick | Right stick | Left / right seeks, up / down changes the volume, pressing it mutes |
+| Left stick | Left stick | Left / right seeks, up / down tilts the picture, pressing it resets the picture |
+| D-pad up / down | D-pad up / down | Show or hide the controls / play or pause |
+| D-pad left / right | D-pad left / right | Adjust panel / show your room |
+| Menu | Options | Browse |
+| View | Share or Create | Recenter |
+
+To use the menus with only a gamepad, turn on
+[hands-free navigation](#hands-free-navigation): point your head at a button
+and pull a trigger to press it. On a menu, either stick scrolls and turns
+pages.
+
+Chapters, bookmarks, subtitles, zoom and the rest have no gamepad button at
+first. Give them one in **Settings › Bluetooth and USB**, which shows the
+gamepad's buttons while it is connected. If FramePlayerX doesn't know your
+gamepad, its buttons show there as **Button 1**, **Button 2** and so on once you
+have given them something to do.
 
 ### Typing
 
@@ -1023,7 +1055,8 @@ library's top bar and put the controllers down.
 
 - **To press something**, point your head at it and hold still until the ring
   round the dot fills. **Hold time** in Settings › Controller sets how long
-  that takes. To press the same button again, look away and back.
+  that takes. To press the same button again, look away and back. A
+  [gamepad](#gamepads)'s triggers press it at once.
 - **To scroll**, use the keys just outside the panel's right edge.
 - **While a video plays**, look down to where the control bar was, and rest the
   dot on **Show controls**.

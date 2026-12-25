@@ -11,60 +11,62 @@ use crate::audio_outputs::AudioOutput;
 use crate::settings::{AUTOMATIC, HapticDeviceConfig, SCREEN_HEIGHT_MAX, SoundSettings};
 use egui::{Align2, Color32, RichText, Sense, Vec2};
 
-fn tabs() -> [(SettingsTab, &'static str, &'static str); 12] {
+/// Each page's icon and name. The Frame controller, which the icon font
+/// lacks, is `None`.
+fn tabs() -> [(SettingsTab, Option<&'static str>, &'static str); 12] {
     [
         (
             SettingsTab::General,
-            icons::GEAR_SIX,
+            Some(icons::GEAR_SIX),
             tr!("settings-general"),
         ),
         (
             SettingsTab::Playback,
-            icons::PLAY_CIRCLE,
+            Some(icons::PLAY_CIRCLE),
             tr!("settings-playback"),
         ),
         (
             SettingsTab::VideoPosition,
-            icons::FRAME_CORNERS,
+            Some(icons::FRAME_CORNERS),
             tr!("settings-video-position"),
         ),
-        (SettingsTab::Picture, icons::SUN, tr!("settings-picture")),
+        (
+            SettingsTab::Picture,
+            Some(icons::SUN),
+            tr!("settings-picture"),
+        ),
         (
             SettingsTab::Sound,
-            icons::SPEAKER_HIGH,
+            Some(icons::SPEAKER_HIGH),
             tr!("settings-sound"),
         ),
         (
             SettingsTab::Passthrough,
-            icons::EYEGLASSES,
+            Some(icons::EYEGLASSES),
             tr!("settings-passthrough"),
         ),
-        (
-            SettingsTab::Controller,
-            icons::GAME_CONTROLLER,
-            tr!("settings-controller"),
-        ),
+        (SettingsTab::Controller, None, tr!("settings-controller")),
         (
             SettingsTab::BluetoothUsb,
-            icons::KEYBOARD,
+            Some(icons::KEYBOARD),
             tr!("settings-bluetooth-usb"),
         ),
         (
             SettingsTab::Haptics,
-            icons::VIBRATE,
+            Some(icons::VIBRATE),
             tr!("settings-haptics"),
         ),
         (
             SettingsTab::Remote,
-            icons::DEVICE_MOBILE,
+            Some(icons::DEVICE_MOBILE),
             tr!("settings-remote"),
         ),
         (
             SettingsTab::Updates,
-            icons::CLOUD_ARROW_DOWN,
+            Some(icons::CLOUD_ARROW_DOWN),
             tr!("settings-updates"),
         ),
-        (SettingsTab::About, icons::INFO, tr!("settings-about")),
+        (SettingsTab::About, Some(icons::INFO), tr!("settings-about")),
     ]
 }
 
@@ -134,7 +136,7 @@ pub fn settings(ui: &mut egui::Ui, v: &mut View) {
 }
 
 /// A category in the sidebar: icon and label, filled when selected.
-fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+fn side_tab(ui: &mut egui::Ui, icon: Option<&str>, label: &str, selected: bool) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -162,13 +164,14 @@ fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui:
         let fg = theme::TEXT_2
             .lerp_to_gamma(theme::TEXT, t)
             .lerp_to_gamma(Color32::WHITE, s);
-        p.text(
-            rect.left_center() + Vec2::new(30.0, 0.0),
-            Align2::CENTER_CENTER,
-            icon,
-            theme::icon(22.0),
-            fg.lerp_to_gamma(theme::ACCENT_HOVER, s),
-        );
+        let at = rect.left_center() + Vec2::new(30.0, 0.0);
+        let color = fg.lerp_to_gamma(theme::ACCENT_HOVER, s);
+        match icon {
+            Some(icon) => {
+                p.text(at, Align2::CENTER_CENTER, icon, theme::icon(22.0), color);
+            }
+            None => widgets::controller_mark(p, at, 24.0, color),
+        }
         // A long name in another language: smaller, then cut short.
         let room = rect.width() - 62.0;
         let mut size: f32 = 17.0;

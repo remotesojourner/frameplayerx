@@ -1,5 +1,6 @@
 //! Hands-free navigation: the head points, and holding the dot on a control
-//! for the hold time presses it, as a trigger pulled there would.
+//! for the hold time presses it, as a trigger pulled there would. A gamepad's
+//! button set to click presses it at once.
 
 use crate::world::{Panel, ray_to_plane};
 use egui::{Context, Event, Id, Modifiers, PointerButton, Pos2, Rect};
@@ -184,6 +185,30 @@ impl HeadPointer {
         self.target = Some(target);
         show_ring(panels, Some((panel, target.secs / hold_secs)));
         false
+    }
+
+    /// Presses where the dot is (`hit`) without waiting for the hold.
+    pub fn press(
+        &mut self,
+        panels: &mut [&mut Panel],
+        (_, rot): (Vec3, Quat),
+        (panel, point): (usize, Pos2),
+    ) {
+        if self.click.is_some() {
+            return;
+        }
+        let under = panels[panel].ctx.viewport(|vp| vp.hits.click);
+        let rect = under.map_or(Rect::from_center_size(point, egui::Vec2::ZERO), |w| {
+            w.interact_rect
+        });
+        self.target = None;
+        self.spent = Some(Spent::of(panels[panel], rect, rot * Vec3::NEG_Z));
+        self.click = Some(Click::Press(panel, point));
+    }
+
+    /// A controller was pressed or moved a moment ago.
+    pub fn controllers_used(&self) -> bool {
+        self.controller_secs > 0.0
     }
 
     /// The dot is on a control and counting.
@@ -409,6 +434,28 @@ mod tests {
         }
         for _ in 0..20 {
             f.run((150.0, 200.0), |ui| button_at(ui, 100.0, &mut clicks));
+        }
+        assert_eq!(clicks, 2);
+    }
+
+    #[test]
+    fn a_press_clicks_at_once_and_the_hold_doesnt_press_again() {
+        let mut f = Frame::new();
+        let mut clicks = 0;
+        let at = (150.0, 200.0);
+        for _ in 0..3 {
+            f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
+        }
+        for wanted in [1, 2] {
+            let hit = (0, Pos2::new(at.0, at.1));
+            f.head.press(&mut [&mut f.p], look(at.0, at.1), hit);
+            for _ in 0..3 {
+                f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
+            }
+            assert_eq!(clicks, wanted);
+        }
+        for _ in 0..40 {
+            f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
         }
         assert_eq!(clicks, 2);
     }
