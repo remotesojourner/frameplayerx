@@ -1019,7 +1019,7 @@ fn view_keys(
     // Pointing with the head, the panels stay put, so the way to bring
     // them in front is a recenter. Otherwise only a flat screen follows:
     // around 180°/360° video you look about.
-    if settings.hands_free {
+    if settings.head_points() {
         if widgets::key(ui, icons::FRAME_CORNERS, 52.0, false)
             .tip(tr!("action-recenter"))
             .clicked()

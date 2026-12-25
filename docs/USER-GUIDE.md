@@ -947,6 +947,11 @@ To change a shortcut, press **Add** beside an action, then the key, mouse
 button or gamepad button. A chip's **×** removes it, and **Reset to defaults**
 puts them all back.
 
+To use the menus with a keyboard or gamepad and no mouse, turn on **Point with
+your head** there. The dot follows your head, and `Enter` or a gamepad's trigger
+presses what it is on. If you move a mouse, the dot goes to the mouse. Press any
+key or gamepad button to bring it back to your head.
+
 | Shortcut | What it does |
 |---|---|
 | `Space`, `K` or Media Play | Play / pause |
@@ -975,7 +980,7 @@ puts them all back.
 | `W` / `S` and `A` / `D` | Tilt and turn the picture |
 | `=` / `-` | Zoom in / out |
 | `Shift + ↑` / `Shift + ↓` | Raise or lower yourself, or a flat screen |
-| Left click | Click; on empty space, show or hide the controls |
+| `Enter` or left click | Click; on empty space, show or hide the controls |
 | Left drag on empty space | Move a flat screen, or turn a 180° or 360° picture |
 | `Alt` + left drag | Move a panel; on empty space, swing a flat screen round you |
 
@@ -1001,10 +1006,9 @@ controllers do:
 | Menu | Options | Browse |
 | View | Share or Create | Recenter |
 
-To use the menus with only a gamepad, turn on
-[hands-free navigation](#hands-free-navigation): point your head at a button
-and pull a trigger to press it. On a menu, either stick scrolls and turns
-pages.
+To use the menus with only a gamepad, turn on **Point with your head** in
+**Settings › Bluetooth and USB**: point your head at a button and pull a trigger
+to press it. On a menu, either stick scrolls and turns pages.
 
 Chapters, bookmarks, subtitles, zoom and the rest have no gamepad button at
 first. Give them one in **Settings › Bluetooth and USB**, which shows the
@@ -1055,8 +1059,11 @@ library's top bar and put the controllers down.
 
 - **To press something**, point your head at it and hold still until the ring
   round the dot fills. **Hold time** in Settings › Controller sets how long
-  that takes. To press the same button again, look away and back. A
-  [gamepad](#gamepads)'s triggers press it at once.
+  that takes. To press the same button again, look away and back. `Enter` on a
+  keyboard, or a [gamepad](#gamepads)'s trigger, presses it at once. If you
+  always use one of those, turn on
+  [Point with your head](#bluetooth-and-usb-devices) instead, where holding
+  still presses nothing.
 - **To scroll**, use the keys just outside the panel's right edge.
 - **While a video plays**, look down to where the control bar was, and rest the
   dot on **Show controls**.
@@ -1064,7 +1071,8 @@ library's top bar and put the controllers down.
   move it.
 
 **Recenter** takes the place of **Screen follows you** on the control bar, as
-menus that follow your head couldn't be pointed at.
+menus that follow your head couldn't be pointed at. It does with **Point with
+your head** too.
 
 **With your hands:** leave the hands-free key off. Point with your hand and
 pinch to press. [Moving the screen and panels](#moving-the-screen-and-panels)

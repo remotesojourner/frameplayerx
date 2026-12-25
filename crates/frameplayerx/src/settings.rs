@@ -737,6 +737,12 @@ impl Settings {
         }
     }
 
+    /// The head may point, by either setting. Panels that trail it couldn't
+    /// be pointed at.
+    pub fn head_points(&self) -> bool {
+        self.hands_free || self.keyboard_mouse.point_with_head
+    }
+
     /// Loads settings, falling back to defaults (and logging why) when the
     /// file is missing or isn't JSON. A setting this version can't read, as
     /// a newer one may have saved, is alone in falling back, and stays in
@@ -1193,7 +1199,7 @@ mod tests {
         assert_eq!(p.volume, 0.25);
         assert_eq!(p.seek_step, 10.0);
         assert!(!p.haptics_enabled, "haptics stay off until turned on");
-        assert!(!p.hands_free, "and hands-free navigation");
+        assert!(!p.head_points(), "and pointing with the head");
         assert_eq!(p.environment(), BackgroundEnvironment::Aurora);
         // One chosen stays chosen.
         std::fs::write(&path, r#"{"default_view": {"environment": "colour"}}"#).unwrap();

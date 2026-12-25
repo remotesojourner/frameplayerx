@@ -36,7 +36,22 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
     );
 
     let gamepad = status.gamepad;
+    let hands_free = v.settings.hands_free;
     let km = &mut v.settings.keyboard_mouse;
+    heading(ui, tr!("settings-km-keys"));
+    widgets::rows(ui, |r| {
+        let desc = if hands_free {
+            tr!("settings-km-head-hands-free")
+        } else {
+            tr!("settings-km-head-desc")
+        };
+        r.row(tr!("settings-km-head"), Some(desc), |ui| {
+            ui.add_enabled_ui(!hands_free, |ui| {
+                widgets::switch(ui, &mut km.point_with_head);
+            });
+        });
+    });
+
     heading(ui, tr!("settings-km-mouse"));
     widgets::rows(ui, |r| {
         r.slider(
@@ -106,11 +121,9 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
             {
                 let listening = v.state.km_listening == Some(action);
                 let pads = gamepad.map_or(&[][..], |_| km.pads(action));
-                let binds = [km.binds(action), pads].concat();
-                // The mouse's left button always clicks, and few want a key to.
-                if action == KeyAction::Click && gamepad.is_none() && binds.is_empty() {
-                    continue;
-                }
+                let mut binds = [km.binds(action), pads].concat();
+                // One of its defaults can be another action's.
+                binds.retain(|&b| km.action_for(b) == Some(action));
                 let room = km.binds(action).len() < MAX_BINDS_PER_ACTION
                     || (gamepad.is_some() && pads.len() < MAX_BINDS_PER_ACTION);
                 let mut to_remove = None;

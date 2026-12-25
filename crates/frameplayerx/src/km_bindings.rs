@@ -1072,7 +1072,7 @@ impl KeyAction {
             Self::Subtitles => const { &[I::key(K::C)] },
             Self::NextAudio => const { &[I::shifted(K::C)] },
             Self::TracksPanel => const { &[I::key(K::T)] },
-            Self::Click => &[],
+            Self::Click => const { &[I::key(K::Enter), I::key(K::KpEnter)] },
             Self::Back => {
                 const {
                     &[
@@ -1109,6 +1109,9 @@ type Binds = BTreeMap<KeyAction, Vec<InputBind>>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeyboardMouseSettings {
+    /// The head points, and what is set to click presses: hands-free
+    /// navigation without its hold.
+    pub point_with_head: bool,
     pub pointer_speed: f32,
     pub natural_scroll: bool,
     pub wheel_action: WheelAction,
@@ -1131,6 +1134,7 @@ pub struct KeyboardMouseSettings {
 impl Default for KeyboardMouseSettings {
     fn default() -> Self {
         Self {
+            point_with_head: false,
             pointer_speed: DEFAULT_POINTER_SPEED,
             natural_scroll: false,
             wheel_action: WheelAction::default(),
@@ -1221,14 +1225,16 @@ impl KeyboardMouseSettings {
     /// removes it from that action and returns it so the UI can tell the user.
     pub fn bind(&mut self, action: KeyAction, input: InputBind) -> Option<KeyAction> {
         let pads = input.is_pad();
-        if self.list(action, pads).contains(&input) {
+        let previous = self.action_for(input);
+        if previous == Some(action) {
             return None;
         }
-        let previous = self.action_for(input).filter(|&a| a != action);
         if let Some(other) = previous {
             self.unbind(other, input);
         }
         let mut next = self.list(action, pads).to_vec();
+        // One of its defaults the other action had been given before.
+        next.retain(|&b| b != input);
         if next.len() >= MAX_BINDS_PER_ACTION {
             next.pop();
         }
@@ -1272,10 +1278,7 @@ mod tests {
         let mut seen: HashMap<InputBind, KeyAction> = HashMap::new();
         for action in KeyAction::ALL {
             let (binds, pads) = (action.default_binds(), action.default_pads());
-            assert!(
-                !binds.is_empty() || action == KeyAction::Click,
-                "{action:?} has no key"
-            );
+            assert!(!binds.is_empty(), "{action:?} has no key");
             assert!(binds.len() <= MAX_BINDS_PER_ACTION && !binds.iter().any(|b| b.is_pad()));
             assert!(pads.len() <= MAX_BINDS_PER_ACTION && pads.iter().all(|b| b.is_pad()));
             for &b in binds.iter().chain(pads) {
@@ -1337,6 +1340,10 @@ mod tests {
         // Saved before Add a star had a key.
         km.overrides.insert(KeyAction::Recenter, vec![g]);
         assert_eq!(km.action_for(g), Some(KeyAction::Recenter));
+        // Until it is given to that one.
+        assert_eq!(km.bind(KeyAction::AddStar, g), Some(KeyAction::Recenter));
+        assert_eq!(km.action_for(g), Some(KeyAction::AddStar));
+        assert_eq!(km.binds(KeyAction::AddStar), [g]);
     }
 
     #[test]

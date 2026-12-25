@@ -70,6 +70,8 @@ settings-clock-24-hour = 24-hour clock
 settings-clock-24-hour-desc = The time as 22:05 instead of 10:05 PM.
 settings-follow = Screen follows you
 settings-follow-desc = Flat videos and the menus stay in front of you as you turn, lie back or roll onto your side.
+# In place of the line above while the switch can't be used.
+settings-follow-head = Off while you point with your head, as the menus have to stay still.
 settings-haptic-devices = Haptic devices
 settings-haptic-devices-desc = Sync connected haptic devices with videos that have scripts.
 settings-display = Display
@@ -2008,6 +2010,15 @@ settings-km-connected = Connected · { $devices }
 settings-km-none = None connected · Pair one in Steam Settings › Bluetooth, or plug it in by USB
 # The devices are connected, but the system doesn't let FramePlayerX read them.
 settings-km-permission = Connected · { $devices }, but FramePlayerX isn't allowed to read them
+# Heading over the switch for pointing with the head.
+settings-km-keys = Keyboard and gamepad
+# A switch: the head moves the dot, as with hands-free navigation, but holding
+# it still presses nothing.
+settings-km-head = Point with your head
+# "Click" is what the shortcut is called (action-click).
+settings-km-head-desc = The dot follows your head, and a key or gamepad button set to Click presses what it is on. The screen and menus stay where they are.
+# In place of the line above while the switch can't be used.
+settings-km-head-hands-free = Hands-free navigation is on, and already points with your head.
 # Heading over the mouse and trackpad settings.
 settings-km-mouse = Mouse and trackpad
 settings-km-pointer-speed = Pointer speed

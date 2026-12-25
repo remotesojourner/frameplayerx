@@ -13,6 +13,7 @@
 //! | `recenter` | recenter on where the head faces |
 //! | `gaze YAW PITCH` / `gaze off` | where the eyes look, in degrees from where the head faces (simulated eye tracking) |
 //! | `hands-free on/off` | set Settings › Controls › Hands-free navigation |
+//! | `point-with-head on/off` | set Settings › Bluetooth and USB › Point with your head |
 //! | `key SPEC` | press and release a keyboard shortcut or character (`space`, `shift+left`, `k`) |
 //! | `mouse-move DX DY` | move the virtual mouse pointer by DX, DY counts |
 //! | `mouse-click [left\|right\|middle\|back\|forward]` | press and release a mouse button |
@@ -21,7 +22,7 @@
 //! | `km-devices [NAMES]` | list connected keyboard/mouse names in Settings › Controls |
 //! | `gamepad xbox/playstation/off` | a gamepad is connected, its buttons named so |
 //! | `pad BUTTON [FRAMES]` | press a gamepad button or push a stick (`south`, `right_trigger`, `left_stick_up`), hold it for FRAMES and let go |
-//! | `look-at PANEL X Y` | turn the head to a panel's fractional X, Y: with hands-free navigation, its dot goes there |
+//! | `look-at PANEL X Y` | turn the head to a panel's fractional X, Y: when the head points, its dot goes there |
 //! | `foveation off/low/high` | set Settings › General › Display › Foveated rendering |
 //! | `anti-shimmer on/off` | set Settings › General › Display › Anti-shimmer |
 //! | `environment classic/luxe/den/park/dark` | set the global flat-video background |
@@ -953,12 +954,18 @@ impl Sim {
                 let roll = num(3).unwrap_or(0.0).to_radians();
                 self.head = dir_quat(num(1)?, num(2)?) * Quat::from_rotation_z(roll);
             }
-            Some("hands-free") => {
-                self.app.settings.hands_free = match parts.get(1).copied() {
+            Some(way @ ("hands-free" | "point-with-head")) => {
+                let on = match parts.get(1).copied() {
                     Some("on") => true,
                     Some("off") => false,
-                    _ => return Err("hands-free needs on or off".into()),
+                    _ => return Err(format!("{way} needs on or off").into()),
                 };
+                let settings = &mut self.app.settings;
+                if way == "hands-free" {
+                    settings.hands_free = on;
+                } else {
+                    settings.keyboard_mouse.point_with_head = on;
+                }
                 self.run_frames(2)?;
             }
             Some("look-at") => {
@@ -1097,7 +1104,9 @@ impl Sim {
                     .map(ToString::to_string)
                     .collect();
                 // Named devices stand for a keyboard with letter keys.
-                self.app.ui.km_status.keyboard = !self.app.ui.km_status.connected.is_empty();
+                let status = &mut self.app.ui.km_status;
+                status.keyboard = !status.connected.is_empty();
+                status.keys = status.keyboard;
                 self.app.repaint_all();
                 self.run_frames(2)?;
             }

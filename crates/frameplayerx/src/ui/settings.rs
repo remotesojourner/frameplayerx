@@ -383,14 +383,15 @@ fn general(ui: &mut egui::Ui, v: &mut View) {
             &mut s.clock_24_hour,
         );
         // Panels that trail the head can't be pointed at with it.
-        let hands_free = s.hands_free;
-        r.row(
-            tr!("settings-follow"),
-            Some(tr!("settings-follow-desc")),
-            |ui| {
-                ui.add_enabled_ui(!hands_free, |ui| widgets::switch(ui, &mut s.follow));
-            },
-        );
+        let head_points = s.head_points();
+        let desc = if head_points {
+            tr!("settings-follow-head")
+        } else {
+            tr!("settings-follow-desc")
+        };
+        r.row(tr!("settings-follow"), Some(desc), |ui| {
+            ui.add_enabled_ui(!head_points, |ui| widgets::switch(ui, &mut s.follow));
+        });
         r.switch(
             tr!("settings-haptic-devices"),
             Some(tr!("settings-haptic-devices-desc")),

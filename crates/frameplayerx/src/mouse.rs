@@ -5,7 +5,8 @@
 //! the active UI anchor frame (so glancing around with your head does not drag
 //! the dot off a button, and recentering carries the dot with the panels).
 //! Moving or clicking a VR controller yields the pointer back to that hand;
-//! leaving both controllers and the mouse alone lets hands-free gaze take over.
+//! leaving both controllers and the mouse alone lets hands-free gaze take over,
+//! and with Point with your head on, pressing a key or a gamepad button does.
 
 use crate::controls::{
     Cmd, HEIGHT_SPEED, PITCH_SPEED, SCROLL_SPEED, SCRUB_DELAY, SCRUB_TURN, VOLUME_SPEED, YAW_SPEED,
@@ -193,6 +194,21 @@ impl MousePointer {
 
     pub fn reseed_on_recenter(&mut self) {
         self.seeded = false;
+    }
+
+    /// Gives up the dot to the head at the press of a key or a gamepad
+    /// button, unless it is dragging or the key only types.
+    pub fn give_up_dot(&mut self, events: &[KmEvent], typing: bool) -> bool {
+        let pressed = events.iter().any(|ev| match ev.pressed() {
+            Some(InputBind::Key { .. }) => !typing,
+            Some(InputBind::Pad { .. }) => true,
+            _ => false,
+        });
+        let gives_up = self.active && !self.left_down && pressed;
+        if gives_up {
+            self.deactivate();
+        }
+        gives_up
     }
 
     pub fn deactivate(&mut self) {
@@ -410,6 +426,11 @@ impl KmControls {
     pub fn clear_keys(&mut self) {
         self.held
             .retain(|h| !matches!(h.trigger, PhysicalTrigger::Key(_)));
+    }
+
+    /// Forgets a click under way, let-go included.
+    pub fn drop_click(&mut self) {
+        self.clicking = None;
     }
 
     /// Follows what is set to click, one press at a time. While `typing`, a
@@ -948,6 +969,38 @@ mod tests {
             click(&[pad(B::RightTrigger, 0.0, true)]),
             (false, false, true)
         );
+    }
+
+    #[test]
+    fn a_key_or_gamepad_button_takes_the_dot_from_a_mouse_left_alone() {
+        let trigger = [pad(PadButton::RightTrigger, 1.0, false)];
+        let space = [KmEvent::Key {
+            code: KeyCode::Space,
+            mods: Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+            text: None,
+        }];
+        let side_button = [KmEvent::MouseButton {
+            button: RawMouseButton::Other(MouseBtn::Back),
+            pressed: true,
+            mods: Modifiers::NONE,
+        }];
+        let mut mouse = MousePointer::default();
+        assert!(!mouse.give_up_dot(&trigger, false), "it didn't have it");
+        for (events, typing, gives_up) in [
+            (&trigger, false, true),
+            (&trigger, true, true),
+            (&space, false, true),
+            (&space, true, false),
+            (&side_button, false, false),
+        ] {
+            mouse.active = true;
+            assert_eq!(mouse.give_up_dot(events, typing), gives_up, "{events:?}");
+            assert_eq!(mouse.active, !gives_up);
+        }
+        mouse.left_down = true;
+        assert!(!mouse.give_up_dot(&trigger, false), "mid-drag");
     }
 
     #[test]

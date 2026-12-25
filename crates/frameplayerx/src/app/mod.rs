@@ -294,9 +294,9 @@ pub struct App {
     mouse: crate::mouse::MousePointer,
     km_controls: crate::mouse::KmControls,
     km_click: crate::mouse::Click,
-    /// What the panels last heard of Settings › Controls › Hands-free
-    /// navigation.
-    hands_free_ui: bool,
+    /// The head can point, as the panels last heard: with hands-free
+    /// navigation, or Point with your head and something to click with.
+    head_ui: bool,
     pub playback: Option<Playback>,
     open_seq: u64,
     reopen_tracks: bool,
@@ -584,7 +584,7 @@ impl App {
             mouse: crate::mouse::MousePointer::default(),
             km_controls: crate::mouse::KmControls::default(),
             km_click: Default::default(),
-            hands_free_ui: false,
+            head_ui: false,
             playback: None,
             open_seq: 0,
             reopen_tracks: false,

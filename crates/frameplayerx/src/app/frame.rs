@@ -443,11 +443,23 @@ impl App {
             }
         }
         let settings = &self.settings.keyboard_mouse;
+        let hands_free = self.settings.hands_free;
+        let status = &self.ui.km_status;
+        let head_ui =
+            hands_free || (settings.point_with_head && (status.keys || status.gamepad.is_some()));
         self.km_click = if self.ui.km_listening.is_some() {
             Default::default()
         } else {
             let typing = self.keyboard_target().is_some();
-            self.km_controls.click(&km_events, settings, typing)
+            // The press that brings the dot back from the mouse clicks
+            // nothing: what it would land on wasn't being pointed at.
+            if head_ui && !hands_free && self.mouse.give_up_dot(&km_events, typing) {
+                self.head_pointer.take_over();
+                self.km_controls.drop_click();
+                Default::default()
+            } else {
+                self.km_controls.click(&km_events, settings, typing)
+            }
         };
         self.mouse.click(self.km_click, &mut km_events);
         let mouse_frame = self.mouse.begin_frame(
@@ -456,20 +468,22 @@ impl App {
             self.settings.keyboard_mouse.pointer_speed,
             self.settings.keyboard_mouse.natural_scroll,
         );
-        if self.settings.hands_free != self.hands_free_ui {
-            self.hands_free_ui = self.settings.hands_free;
+        if head_ui != self.head_ui {
+            self.head_ui = head_ui;
             for panel in &mut self.panels {
-                hands_free::set_enabled(&panel.ctx, self.hands_free_ui);
+                hands_free::set_enabled(&panel.ctx, head_ui);
                 panel.request_repaint();
             }
         }
+        // Hands-free, nothing but time gives the dot back from the mouse.
+        let mouse_points = mouse_frame.busy || (mouse_frame.active && !hands_free);
         let head = self.head_pointer.aim(
-            input.head_aim.filter(|_| self.hands_free_ui),
+            input.head_aim.filter(|_| head_ui),
             &input.hands,
             self.pointer.pressed().is_some()
                 || self.panel_drag.is_some()
                 || self.mouse.is_dragging_panel()
-                || mouse_frame.busy,
+                || mouse_points,
             input.dt,
         );
         // A click where a controller's dot is, or with none of the three
@@ -487,7 +501,8 @@ impl App {
         // With a keyboard connected, Show keyboard stands in its place.
         self.panels[KEYBOARD].visible = kb_target.is_some();
         self.place_panels(anchor, kb_target);
-        self.panels[WAKE].visible = self.playback.is_some()
+        self.panels[WAKE].visible = hands_free
+            && self.playback.is_some()
             && !self.ui_visible
             && head.is_some_and(|h| looks_near(h, &self.panels[WAKE], WAKE_REVEAL_DEG));
         for (strip, &owner) in self.scroll_strips.iter_mut().zip(&SCROLLED) {
@@ -662,9 +677,9 @@ impl App {
         if let Some((pos, rot)) = input.head {
             if self.reanchor || self.anchor.is_none() {
                 // Level at start; a recenter faces where you look, and so
-                // does the start with hands-free navigation, which reaches
-                // only what is in front of the head.
-                let anchor = if self.anchor.is_some() || self.settings.hands_free {
+                // does the start when the head points, which reaches only
+                // what is in front of it.
+                let anchor = if self.anchor.is_some() || self.settings.head_points() {
                     anchor_facing(pos, rot)
                 } else {
                     anchor_from_head(pos, rot)
@@ -710,7 +725,7 @@ impl App {
     fn follows(&self) -> bool {
         self.settings.follow
             && !self.cinema.showing
-            && !self.settings.hands_free
+            && !self.settings.head_points()
             && self.panel_drag.is_none()
             && self
                 .playback
@@ -1175,9 +1190,10 @@ impl App {
         }
     }
 
-    /// Counts the head's hold on what its dot is on (`hit`), now that the
-    /// panel's pass has seen it there. A hold or a press there keeps the
-    /// controls up, as a controller's ray moving on them does.
+    /// Presses what the head's dot is on (`hit`) at a click and, hands-free,
+    /// counts its hold there, now that the panel's pass has seen it. A hold
+    /// or a press there keeps the controls up, as does the dot moving on them
+    /// when nothing counts holds.
     fn hold_head(&mut self, head: Option<(Vec3, Quat)>, hit: Option<(usize, egui::Pos2)>, dt: f32) {
         let panels = &mut pointable(&mut self.panels, &mut self.perf, &mut self.scroll_strips);
         let Some(head) = head else {
@@ -1188,9 +1204,14 @@ impl App {
         if let Some(hit) = clicked {
             self.head_pointer.press(panels, head, hit);
         }
-        let secs = self.settings.hands_free_hold_secs;
-        let pressed = self.head_pointer.hold(panels, head, hit, dt, secs);
-        if clicked.is_some() || pressed || self.head_pointer.holding() {
+        let used = if self.settings.hands_free {
+            let secs = self.settings.hands_free_hold_secs;
+            self.head_pointer.hold(panels, head, hit, dt, secs) || self.head_pointer.holding()
+        } else {
+            self.head_pointer.reset(panels);
+            self.head_pointer.moved(head) && hit.is_some()
+        };
+        if clicked.is_some() || used {
             self.last_activity = Instant::now();
         }
     }
