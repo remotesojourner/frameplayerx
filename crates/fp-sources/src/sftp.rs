@@ -1204,6 +1204,7 @@ mod tests {
             key_passphrase: String::new(),
             host_key: None,
             parallel_downloads: true,
+            library: false,
         })
         .unwrap();
         // All of it, so neither the user nor the password is in it.
@@ -1660,6 +1661,7 @@ mod server_tests {
             key_passphrase: String::new(),
             host_key: None,
             parallel_downloads: true,
+            library: false,
         }
     }
 

@@ -593,7 +593,8 @@ token and consumer key. A separate HTTP client fetches the files.
 Every source implements one `Source` trait (`list`, `open`, `details`). Each
 kind has its own browser in `ui/` (`local.rs`, `folders.rs`, `catalog.rs`,
 `feeds.rs`), built from the pieces in `ui/page.rs`. Browsing a network source
-adds no videos to the database: a video gets a row when it's opened.
+adds no videos to the database: a video gets a row when it's opened, or when a
+share that is a library is scanned.
 
 ### Saved locations
 
@@ -687,6 +688,18 @@ Files on cards and drives are located as `volume:<filesystem ID>/<path>`
 with the same label and folders never share rows. The ID comes from
 `/dev/disk/by-uuid`.
 
+A share (`SourceConfig::share_library`) keeps its own kind and locations, and
+has the same page. `folder_playback::scan_share` lists its folders, with the
+walk Play all uses, and hands each to `Library::scan_source`.
+
+- A share is scanned only when the viewer opens it or asks: listing it wakes a
+  sleeping server and tries a refused password once more.
+- Nothing is marked missing unless its folder was listed. A server that stops
+  answering ends the scan.
+- The metadata worker reads headset and card videos first. When a video can't
+  be read, `prober.rs` asks its source again: while that doesn't answer, the
+  video stays pending and the rest of the source waits for the next pass.
+
 ### Files that moved
 
 A row is found by its location, so a moved file gets a new row, which then
@@ -697,8 +710,8 @@ absorbs the earlier one (`fp-library/src/follow.rs`).
   server's IMDb and TMDb IDs.
 - The earlier file has to be gone. Only a source answering "not found" counts,
   never one that is offline, a card that is out or a folder that isn't mounted.
-- Scans do this for libraries. Elsewhere it happens when a video opens
-  (`frameplayerx/src/follow.rs`).
+- Scans do this for libraries on the headset and its cards. Elsewhere it
+  happens when a video opens (`frameplayerx/src/follow.rs`).
 - Jellyfin and Emby give a replaced or renamed file a new item ID. Plex keeps
   the item.
 

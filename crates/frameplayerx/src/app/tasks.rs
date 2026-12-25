@@ -1,6 +1,8 @@
 //! Background work and its results: opening videos, scans, updates, drives.
 
 use super::*;
+use crate::folder_playback::{ScanError, scan_share};
+use std::sync::atomic::Ordering;
 
 type PlexLink = Option<(
     fp_sources::plex::auth::PlexCredentials,
@@ -15,7 +17,7 @@ pub(super) enum Job {
         result: Result<Vec<fp_core::source::Entry>, String>,
         new_key: Option<ui::ServerKey>,
     },
-    /// How far scanning library `source` got.
+    /// How far scanning library or share `source` got.
     ScanStatus {
         source: String,
         status: String,
@@ -24,6 +26,15 @@ pub(super) enum Job {
     ScanDone {
         source: String,
         result: Result<fp_library::ScanReport, String>,
+        told: bool,
+    },
+    /// Share `source` scanned, or why not to its end, with the key its SFTP
+    /// server shows in place of the trusted one; `stop`: the scan's flag to
+    /// give up. `told` as for [`Job::ScanDone`].
+    ShareScanned {
+        source: String,
+        stop: Arc<AtomicBool>,
+        result: Result<fp_library::ScanReport, (String, Option<ui::ServerKey>)>,
         told: bool,
     },
     Catalog {
@@ -189,6 +200,109 @@ impl App {
                 }
             });
         }
+    }
+
+    /// Scans source `source` if it is a library, unless it is being scanned
+    /// already; `force` and `told` as for [`Self::scan_libraries`].
+    pub(super) fn scan_source(&mut self, source: &str, force: bool, told: bool) {
+        match self.source_config(source) {
+            Some(fp_sources::SourceConfig::Library(_)) => {
+                self.scan_libraries(|l| l.id == source, force, told);
+            }
+            Some(c) if c.is_library() => self.scan_share(source, force, told),
+            _ => {}
+        }
+    }
+
+    /// Scans a share that is a library. Only when the viewer opens it or asks
+    /// for it: listing it wakes a server that sleeps, and tries a sign-in it
+    /// refused once more.
+    fn scan_share(&mut self, source: &str, force: bool, told: bool) {
+        if self.ui.scans.contains_key(source) {
+            return;
+        }
+        let Some(src) = self.services.opener.source(source) else {
+            return;
+        };
+        if let Some(l) = self.ui.library_page(source) {
+            l.error = None;
+            l.new_key = None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.share_scans.insert(source.to_string(), stop.clone());
+        self.ui
+            .scans
+            .insert(source.to_string(), tr!("scan-starting").into());
+        let source = source.to_string();
+        let lib = self.services.library.clone();
+        let tx = self.jobs.sender();
+        self.jobs.spawn("scan-share", move || {
+            let stopped = || stop.load(Ordering::Acquire);
+            let mut last = Instant::now();
+            let found = |count: usize| {
+                if last.elapsed() > Duration::from_secs(1) && !stopped() {
+                    last = Instant::now();
+                    let _ = tx.send(Job::ScanStatus {
+                        source: source.clone(),
+                        status: tr!("scan-progress", count = count),
+                    });
+                }
+            };
+            let result = scan_share(src.as_ref(), &lib, force, stopped, found);
+            Job::ShareScanned {
+                result: result.map_err(|e| match e {
+                    ScanError::Source(e) => (ui::errors::source(&e), sources::new_key(&e)),
+                    ScanError::Library(e) => (e.to_string(), None),
+                }),
+                source,
+                stop,
+                told,
+            }
+        });
+    }
+
+    /// Gives up on the scan of share `source`; whether there was one.
+    pub(super) fn stop_share_scan(&mut self, source: &str) -> bool {
+        let Some(stop) = self.share_scans.remove(source) else {
+            return false;
+        };
+        stop.store(true, Ordering::Release);
+        self.ui.scans.remove(source);
+        true
+    }
+
+    fn share_scanned(
+        &mut self,
+        source: &str,
+        stop: &AtomicBool,
+        result: Result<fp_library::ScanReport, (String, Option<ui::ServerKey>)>,
+        told: bool,
+    ) {
+        if stop.load(Ordering::Acquire) {
+            // It may have written more since it was told to stop.
+            let lib = &self.services.library;
+            let forgotten = match self.source_config(source) {
+                None => lib.forget_source(source),
+                Some(c) if !c.is_library() => lib.forget_waiting(source),
+                Some(_) => Ok(0),
+            };
+            if let Err(e) = forgotten {
+                log::warn!("letting go of the videos of {source}: {e}");
+            }
+            return;
+        }
+        self.share_scans.remove(source);
+        // The page says what went wrong for as long as it is open.
+        let mut told = told;
+        let result = result.map_err(|(error, new_key)| {
+            if let Some(l) = self.ui.library_page(source) {
+                l.error = Some(error.clone());
+                l.new_key = new_key;
+                told = false;
+            }
+            error
+        });
+        self.scanned(source, result, told);
     }
 
     fn scanned(
@@ -457,12 +571,24 @@ impl App {
                 if let Some(s) = self.ui.scans.get_mut(&source) {
                     *s = status;
                 }
+                // Listing a share can take a while: what is found shows.
+                if self.share_scans.contains_key(&source)
+                    && let Some(l) = self.ui.library_page(&source)
+                {
+                    l.grid.results = None;
+                }
             }
             Job::ScanDone {
                 source,
                 result,
                 told,
             } => self.scanned(&source, result, told),
+            Job::ShareScanned {
+                source,
+                stop,
+                result,
+                told,
+            } => self.share_scanned(&source, &stop, result, told),
             Job::Catalog {
                 source,
                 seq,

@@ -24,6 +24,7 @@ fn http_config(url: String, credentials: Option<Credentials>) -> HttpConfig {
         credentials,
         insecure_tls: false,
         parallel_downloads: false,
+        library: false,
     }
 }
 

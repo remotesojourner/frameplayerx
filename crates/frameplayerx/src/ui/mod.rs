@@ -925,6 +925,8 @@ pub struct SourceForm {
     pub parallel_downloads: bool,
     /// A media server's page has a Folders library.
     pub folders_library: bool,
+    /// A share is scanned and shown as a library.
+    pub library: bool,
     /// The user and group IDs an NFS source sends; blank for this device's.
     pub nfs_uid: String,
     pub nfs_gid: String,
@@ -977,6 +979,7 @@ impl Default for SourceForm {
             insecure_tls: false,
             parallel_downloads: true,
             folders_library: false,
+            library: false,
             nfs_uid: String::new(),
             nfs_gid: String::new(),
             limit_play_all: true,
@@ -1449,6 +1452,18 @@ impl UiState {
             .filter(|h| h.source == source)
             .map(|h| &mut h.view);
         opened.into_iter().chain(home)
+    }
+
+    /// The library page of `source`, if that is what is open.
+    pub fn library_page(&mut self, source: &str) -> Option<&mut local::LibraryView> {
+        match self.source.as_mut()? {
+            SourceView {
+                source: s,
+                page: SourcePage::Library(l),
+                ..
+            } if s == source => Some(l),
+            _ => None,
+        }
     }
 
     /// The scene feed page of `source`, if that is what is open.

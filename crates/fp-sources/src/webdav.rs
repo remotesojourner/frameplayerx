@@ -367,6 +367,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert_eq!(
@@ -401,6 +402,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads,
+                library: false,
             })
             .unwrap()
         };
@@ -472,6 +474,7 @@ mod tests {
             credentials: None,
             insecure_tls: true,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert_eq!(s.root(), "https://nas:5006/vr/");
@@ -517,6 +520,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         assert!(source.can_delete());
@@ -592,6 +596,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         let listed = source.list(None).unwrap();

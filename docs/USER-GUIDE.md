@@ -291,10 +291,22 @@ Two cards never get mixed up, even with the same name and folders.
 Reformatting a card makes it a new one: edit the library and pick its folder
 again.
 
+**Libraries on your network.** An SMB, NFS or SFTP source, a WebDAV server and
+a web folder can be a library too: turn on **Library** when you add or edit it.
+It then opens on **Videos**, with **Folders** beside it.
+
+- It's scanned when you open it and when you press **Scan now**, not when
+  FramePlayerX starts.
+- Part of every video is read for its length, format and thumbnail, which can
+  take a while. Videos on the headset and its cards come first.
+- While the server is off, the videos found before stay listed.
+- Turning **Library** off again leaves its folders as they were, with their
+  thumbnails and how far you watched.
+
 ### SMB shares
 
 Windows shares, Samba and most NAS, browsed as folders and files like
-[on this device](#on-this-device).
+[on this device](#on-this-device), or as a [library](#libraries) too.
 
 - **Add it:** Sources › Add source › **SMB**. Fill in **User name** and
   **Password** if the share asks for them.
@@ -307,7 +319,8 @@ Windows shares, Samba and most NAS, browsed as folders and files like
 ### NFS shares
 
 NFS exports on Linux servers and NAS (NFSv3 over TCP), browsed as folders and
-files like [on this device](#on-this-device).
+files like [on this device](#on-this-device), or as a [library](#libraries)
+too.
 
 - **Add it:** Sources › Add source › **NFS**. Files are read as the **User
   ID** and **Group ID** you set, or this device's when blank.
@@ -326,8 +339,9 @@ for example `/srv/videos 192.168.1.0/24(ro,insecure)`. On a Synology, turn on
 ### SFTP servers
 
 Any computer you can sign in to with SSH: Linux, macOS and many NAS. You
-browse folders and files like [on this device](#on-this-device); hidden ones,
-whose names start with a dot, aren't listed.
+browse folders and files like [on this device](#on-this-device), or make it a
+[library](#libraries) too. Hidden files and folders, whose names start with a
+dot, aren't listed.
 
 - **Add it:** Sources › Add source › **SFTP**. Give a **User name**, and a
   **Password**, a **Key file** or both. The key is tried first.
@@ -358,7 +372,7 @@ for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key"; done
 ### WebDAV servers
 
 Nextcloud, NAS and other WebDAV servers, browsed as folders and files like
-[on this device](#on-this-device).
+[on this device](#on-this-device), or as a [library](#libraries) too.
 
 - **Add it:** Sources › Add source › **WebDAV**, with the address of the
   folder to open, such as `https://nas.local/dav/videos/`. Fill in **User
@@ -369,7 +383,7 @@ Nextcloud, NAS and other WebDAV servers, browsed as folders and files like
 ### Web folders
 
 The page a web server shows for a folder of files, browsed like
-[on this device](#on-this-device).
+[on this device](#on-this-device), or as a [library](#libraries) too.
 
 - **Add it:** Sources › Add source › **HTTP**, with the folder's address, such
   as `http://192.168.1.10:8080/videos/`.
@@ -626,8 +640,9 @@ series you are watching, and its libraries.
 
 A video keeps its history, resume point, rating, playlists and adjustments:
 
-- **Renamed or moved:** a library finds the file by itself. For other sources,
-  play the file where it is now. This doesn't work on DLNA servers and feeds.
+- **Renamed or moved:** a library on the headset or a card finds the file by
+  itself. For other sources, play the file where it is now. This doesn't work
+  on DLNA servers and feeds.
 - **Replaced by a better copy** on Jellyfin, Emby or Plex: play the new copy
   and carry on where you were.
 
