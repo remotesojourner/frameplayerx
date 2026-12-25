@@ -80,6 +80,8 @@ pub struct DeviceStatus {
     pub connected: Vec<String>,
     /// One of them has letter keys, so typing needs no floating keyboard.
     pub keyboard: bool,
+    /// One of them has keys, if only a media remote's.
+    pub keys: bool,
     /// One of them is a gamepad, with its buttons named so.
     pub gamepad: Option<PadNames>,
     /// Matching devices present in `/sys/class/input` whose `/dev/input/event*`
@@ -801,6 +803,7 @@ mod linux {
             DeviceStatus {
                 connected,
                 keyboard: self.devices.values().any(|d| d.caps.letters),
+                keys: self.devices.values().any(|d| d.caps.keyboard),
                 gamepad: self
                     .devices
                     .values()
