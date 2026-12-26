@@ -1,9 +1,10 @@
-//! Remappable keyboard and mouse bindings, saved in `settings.json` under
-//! `keyboard_mouse`. Only actions whose bindings differ from the defaults are
-//! written to `overrides`, so actions added in future releases automatically
+//! Remappable keyboard, mouse and gamepad bindings, saved in `settings.json`
+//! under `keyboard_mouse`. Only actions whose bindings differ from the defaults
+//! are written, a gamepad's to `pads` and the rest to `overrides`, so actions added in future releases automatically
 //! keep their defaults and unknown action or key names from newer builds are
 //! ignored on load.
 
+use crate::gamepad::{PadButton, PadNames};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,7 +12,8 @@ use std::collections::BTreeMap;
 pub const POINTER_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.25..=3.0;
 pub const DEFAULT_POINTER_SPEED: f32 = 1.0;
 
-/// Most bindings one action keeps at once.
+/// Most keys and mouse buttons one action keeps at once, and most gamepad
+/// buttons.
 pub const MAX_BINDS_PER_ACTION: usize = 4;
 
 /// Physical keyboard key, named after its Linux `evdev` `KEY_*` scancode.
@@ -602,8 +604,8 @@ impl MouseBtn {
     }
 }
 
-/// One trigger assigned to a [`KeyAction`]: either a key (with optional
-/// modifiers) or a mouse button.
+/// One trigger assigned to a [`KeyAction`]: a key (with optional modifiers), a
+/// mouse button, or a gamepad's button or push of a stick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InputBind {
@@ -614,6 +616,9 @@ pub enum InputBind {
     },
     Mouse {
         button: MouseBtn,
+    },
+    Pad {
+        button: PadButton,
     },
 }
 
@@ -643,8 +648,18 @@ impl InputBind {
         Self::Mouse { button }
     }
 
-    pub fn label(self) -> String {
+    pub const fn pad(button: PadButton) -> Self {
+        Self::Pad { button }
+    }
+
+    fn is_pad(self) -> bool {
+        matches!(self, Self::Pad { .. })
+    }
+
+    /// Its name, a gamepad's button's going by `pad`.
+    pub fn label(self, pad: PadNames) -> String {
         match self {
+            Self::Pad { button } => button.label(pad),
             Self::Mouse { button } => button.label().to_string(),
             Self::Key { code, mods } => {
                 let mut parts = Vec::with_capacity(4);
@@ -663,8 +678,8 @@ impl InputBind {
         }
     }
 
-    /// Parses a preview-script binding like `space`, `shift+left`, or
-    /// `mouse:right`.
+    /// Parses a preview-script binding like `space`, `shift+left`,
+    /// `mouse:right` or `pad:left_stick_up`.
     pub fn parse_script(spec: &str) -> Option<Self> {
         let lower = spec.trim().to_ascii_lowercase();
         if let Some(btn) = lower.strip_prefix("mouse:") {
@@ -676,6 +691,10 @@ impl InputBind {
                 _ => return None,
             };
             return Some(Self::Mouse { button });
+        }
+        if let Some(button) = lower.strip_prefix("pad:") {
+            let button = serde_json::from_value(button.into()).ok()?;
+            return Some(Self::Pad { button });
         }
         let mut mods = Modifiers::NONE;
         let mut key_part = None;
@@ -765,7 +784,7 @@ impl Section {
     }
 }
 
-/// An action a keyboard shortcut or remappable mouse button can run.
+/// An action a key, remappable mouse button or gamepad button can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyAction {
@@ -790,6 +809,9 @@ pub enum KeyAction {
     Subtitles,
     NextAudio,
     TracksPanel,
+    /// Presses what the dot is on, as the mouse's left button and a
+    /// controller's trigger do.
+    Click,
     Back,
     Library,
     ShowHideControls,
@@ -810,7 +832,7 @@ pub enum KeyAction {
 }
 
 impl KeyAction {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::PlayPause,
         Self::SeekBack,
         Self::SeekForward,
@@ -832,6 +854,7 @@ impl KeyAction {
         Self::Subtitles,
         Self::NextAudio,
         Self::TracksPanel,
+        Self::Click,
         Self::Back,
         Self::Library,
         Self::ShowHideControls,
@@ -874,7 +897,8 @@ impl KeyAction {
             | Self::Subtitles
             | Self::NextAudio
             | Self::TracksPanel => Section::Sound,
-            Self::Back
+            Self::Click
+            | Self::Back
             | Self::Library
             | Self::ShowHideControls
             | Self::AdjustPanel
@@ -917,6 +941,7 @@ impl KeyAction {
             Self::Subtitles => tr!("action-subtitles"),
             Self::NextAudio => tr!("action-next-audio"),
             Self::TracksPanel => tr!("action-tracks-panel"),
+            Self::Click => tr!("action-click"),
             Self::Back => tr!("action-back"),
             Self::Library => tr!("action-browse"),
             Self::ShowHideControls => tr!("action-show-hide"),
@@ -970,7 +995,37 @@ impl KeyAction {
         )
     }
 
-    /// Default triggers for this action.
+    /// The gamepad buttons that do it unless changed, as on the headset's own
+    /// controllers.
+    pub fn default_pads(self) -> &'static [InputBind] {
+        use InputBind as I;
+        use PadButton as P;
+        match self {
+            Self::PlayPause => const { &[I::pad(P::South), I::pad(P::DpadDown)] },
+            Self::SeekBack => const { &[I::pad(P::LeftStickLeft), I::pad(P::RightStickLeft)] },
+            Self::SeekForward => const { &[I::pad(P::LeftStickRight), I::pad(P::RightStickRight)] },
+            Self::BackOneMinute => const { &[I::pad(P::LeftBumper)] },
+            Self::ForwardOneMinute => const { &[I::pad(P::RightBumper)] },
+            Self::PreviousVideo => const { &[I::pad(P::West)] },
+            Self::NextVideo => const { &[I::pad(P::North)] },
+            Self::VolumeUp => const { &[I::pad(P::RightStickUp)] },
+            Self::VolumeDown => const { &[I::pad(P::RightStickDown)] },
+            Self::Mute => const { &[I::pad(P::RightStick)] },
+            Self::Click => const { &[I::pad(P::LeftTrigger), I::pad(P::RightTrigger)] },
+            Self::Back => const { &[I::pad(P::East)] },
+            Self::Library => const { &[I::pad(P::Menu)] },
+            Self::ShowHideControls => const { &[I::pad(P::DpadUp)] },
+            Self::AdjustPanel => const { &[I::pad(P::DpadLeft)] },
+            Self::Passthrough => const { &[I::pad(P::DpadRight)] },
+            Self::Recenter => const { &[I::pad(P::View)] },
+            Self::ResetPicture => const { &[I::pad(P::LeftStick)] },
+            Self::TiltUp => const { &[I::pad(P::LeftStickUp)] },
+            Self::TiltDown => const { &[I::pad(P::LeftStickDown)] },
+            _ => &[],
+        }
+    }
+
+    /// Default keys and mouse buttons for this action.
     pub fn default_binds(self) -> &'static [InputBind] {
         use InputBind as I;
         use KeyCode as K;
@@ -1017,6 +1072,7 @@ impl KeyAction {
             Self::Subtitles => const { &[I::key(K::C)] },
             Self::NextAudio => const { &[I::shifted(K::C)] },
             Self::TracksPanel => const { &[I::key(K::T)] },
+            Self::Click => const { &[I::key(K::Enter), I::key(K::KpEnter)] },
             Self::Back => {
                 const {
                     &[
@@ -1047,10 +1103,15 @@ impl KeyAction {
     }
 }
 
+type Binds = BTreeMap<KeyAction, Vec<InputBind>>;
+
 /// Persistent mouse preferences and custom key/button bindings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeyboardMouseSettings {
+    /// The head points, and what is set to click presses: hands-free
+    /// navigation without its hold.
+    pub point_with_head: bool,
     pub pointer_speed: f32,
     pub natural_scroll: bool,
     pub wheel_action: WheelAction,
@@ -1059,25 +1120,44 @@ pub struct KeyboardMouseSettings {
         skip_serializing_if = "BTreeMap::is_empty",
         deserialize_with = "deserialize_overrides"
     )]
-    pub overrides: BTreeMap<KeyAction, Vec<InputBind>>,
+    pub overrides: Binds,
+    /// A gamepad's, apart: a key given to an action in an earlier version
+    /// doesn't hide the gamepad buttons it has had since.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_pads"
+    )]
+    pub pads: Binds,
 }
 
 impl Default for KeyboardMouseSettings {
     fn default() -> Self {
         Self {
+            point_with_head: false,
             pointer_speed: DEFAULT_POINTER_SPEED,
             natural_scroll: false,
             wheel_action: WheelAction::default(),
             overrides: BTreeMap::new(),
+            pads: BTreeMap::new(),
         }
     }
 }
 
 /// Ignores unknown action or key names so downgrading from a newer Beta never
 /// invalidates `settings.json`.
-fn deserialize_overrides<'de, D: serde::Deserializer<'de>>(
+fn deserialize_overrides<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Binds, D::Error> {
+    deserialize_binds(d, false)
+}
+
+fn deserialize_pads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Binds, D::Error> {
+    deserialize_binds(d, true)
+}
+
+fn deserialize_binds<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<BTreeMap<KeyAction, Vec<InputBind>>, D::Error> {
+    pads: bool,
+) -> Result<Binds, D::Error> {
     let raw = BTreeMap::<String, Vec<serde_json::Value>>::deserialize(d)?;
     let mut out = BTreeMap::new();
     for (k, list) in raw {
@@ -1087,71 +1167,99 @@ fn deserialize_overrides<'de, D: serde::Deserializer<'de>>(
         let mut parsed = Vec::new();
         for item in list {
             if let Ok(bind) = serde_json::from_value::<InputBind>(item)
+                && bind.is_pad() == pads
                 && !parsed.contains(&bind)
                 && parsed.len() < MAX_BINDS_PER_ACTION
             {
                 parsed.push(bind);
             }
         }
-        if parsed.as_slice() != action.default_binds() {
+        if parsed.as_slice() != defaults(action, pads) {
             out.insert(action, parsed);
         }
     }
     Ok(out)
 }
 
+fn defaults(action: KeyAction, pads: bool) -> &'static [InputBind] {
+    if pads {
+        action.default_pads()
+    } else {
+        action.default_binds()
+    }
+}
+
 impl KeyboardMouseSettings {
-    /// Active bindings for `action` (its override if customized, else its
-    /// defaults).
+    /// The keys and mouse buttons for `action` (its override if customized,
+    /// else its defaults).
     pub fn binds(&self, action: KeyAction) -> &[InputBind] {
-        match self.overrides.get(&action) {
-            Some(list) => list.as_slice(),
-            None => action.default_binds(),
-        }
+        self.list(action, false)
+    }
+
+    /// Its gamepad buttons.
+    pub fn pads(&self, action: KeyAction) -> &[InputBind] {
+        self.list(action, true)
+    }
+
+    fn list(&self, action: KeyAction, pads: bool) -> &[InputBind] {
+        let given = if pads { &self.pads } else { &self.overrides };
+        given
+            .get(&action)
+            .map_or_else(|| defaults(action, pads), Vec::as_slice)
     }
 
     /// Which action `input` currently triggers, if any: the one it was given
     /// to before one it is a default of, which a later version can add.
     pub fn action_for(&self, input: InputBind) -> Option<KeyAction> {
-        let given = self.overrides.iter().find(|(_, l)| l.contains(&input));
+        let pads = input.is_pad();
+        let given = if pads { &self.pads } else { &self.overrides };
+        let given = given.iter().find(|(_, l)| l.contains(&input));
         given.map(|(&a, _)| a).or_else(|| {
             KeyAction::ALL
                 .into_iter()
-                .find(|&a| self.binds(a).contains(&input))
+                .find(|&a| self.list(a, pads).contains(&input))
         })
     }
 
     /// Assigns `input` to `action`. If another action already used `input`,
     /// removes it from that action and returns it so the UI can tell the user.
     pub fn bind(&mut self, action: KeyAction, input: InputBind) -> Option<KeyAction> {
-        if self.binds(action).contains(&input) {
+        let pads = input.is_pad();
+        let previous = self.action_for(input);
+        if previous == Some(action) {
             return None;
         }
-        let previous = self.action_for(input).filter(|&a| a != action);
         if let Some(other) = previous {
             self.unbind(other, input);
         }
-        let mut next = self.binds(action).to_vec();
+        let mut next = self.list(action, pads).to_vec();
+        // One of its defaults the other action had been given before.
+        next.retain(|&b| b != input);
         if next.len() >= MAX_BINDS_PER_ACTION {
             next.pop();
         }
         next.push(input);
-        self.set_binds(action, next);
+        self.set_binds(action, pads, next);
         previous
     }
 
     /// Removes `input` from `action`.
     pub fn unbind(&mut self, action: KeyAction, input: InputBind) {
-        let mut next = self.binds(action).to_vec();
+        let mut next = self.list(action, input.is_pad()).to_vec();
         next.retain(|&b| b != input);
-        self.set_binds(action, next);
+        self.set_binds(action, input.is_pad(), next);
     }
 
-    fn set_binds(&mut self, action: KeyAction, binds: Vec<InputBind>) {
-        if binds.as_slice() == action.default_binds() {
-            self.overrides.remove(&action);
+    fn set_binds(&mut self, action: KeyAction, pads: bool, binds: Vec<InputBind>) {
+        let given = if pads {
+            &mut self.pads
         } else {
-            self.overrides.insert(action, binds);
+            &mut self.overrides
+        };
+        if binds.as_slice() == defaults(action, pads) {
+            given.remove(&action);
+        } else {
+            given.insert(action, binds);
         }
     }
 
@@ -1169,13 +1277,11 @@ mod tests {
     fn defaults_have_no_duplicate_inputs_and_fit_cap() {
         let mut seen: HashMap<InputBind, KeyAction> = HashMap::new();
         for action in KeyAction::ALL {
-            let binds = action.default_binds();
-            assert!(
-                !binds.is_empty() && binds.len() <= MAX_BINDS_PER_ACTION,
-                "{action:?} has {} default binds",
-                binds.len()
-            );
-            for &b in binds {
+            let (binds, pads) = (action.default_binds(), action.default_pads());
+            assert!(!binds.is_empty(), "{action:?} has no key");
+            assert!(binds.len() <= MAX_BINDS_PER_ACTION && !binds.iter().any(|b| b.is_pad()));
+            assert!(pads.len() <= MAX_BINDS_PER_ACTION && pads.iter().all(|b| b.is_pad()));
+            for &b in binds.iter().chain(pads) {
                 if let Some(prev) = seen.insert(b, action) {
                     panic!("default {b:?} is bound to both {prev:?} and {action:?}");
                 }
@@ -1221,7 +1327,7 @@ mod tests {
         km.unbind(KeyAction::Mute, space);
         let mut restored = km.binds(KeyAction::PlayPause).to_vec();
         restored.insert(0, space);
-        km.set_binds(KeyAction::PlayPause, restored);
+        km.set_binds(KeyAction::PlayPause, false, restored);
         assert!(km.overrides.is_empty());
         assert!(km.is_default());
     }
@@ -1234,6 +1340,34 @@ mod tests {
         // Saved before Add a star had a key.
         km.overrides.insert(KeyAction::Recenter, vec![g]);
         assert_eq!(km.action_for(g), Some(KeyAction::Recenter));
+        // Until it is given to that one.
+        assert_eq!(km.bind(KeyAction::AddStar, g), Some(KeyAction::Recenter));
+        assert_eq!(km.action_for(g), Some(KeyAction::AddStar));
+        assert_eq!(km.binds(KeyAction::AddStar), [g]);
+    }
+
+    #[test]
+    fn a_gamepads_buttons_are_kept_apart_from_an_actions_keys() {
+        let mut km = KeyboardMouseSettings::default();
+        let g = InputBind::key(KeyCode::G);
+        km.bind(KeyAction::PlayPause, g);
+        let (south, paddle) = (
+            InputBind::pad(PadButton::South),
+            InputBind::pad(PadButton::Other(11)),
+        );
+        assert_eq!(km.action_for(south), Some(KeyAction::PlayPause));
+
+        // Back has all the keys it can, and takes a gamepad button still.
+        assert_eq!(km.binds(KeyAction::Back).len(), MAX_BINDS_PER_ACTION);
+        assert_eq!(km.bind(KeyAction::Back, south), Some(KeyAction::PlayPause));
+        assert_eq!(km.bind(KeyAction::Bookmark, paddle), None);
+        assert_eq!(km.binds(KeyAction::Back), KeyAction::Back.default_binds());
+        assert!(km.binds(KeyAction::PlayPause).contains(&g));
+
+        let saved = serde_json::to_string(&km).expect("saves");
+        let loaded: KeyboardMouseSettings = serde_json::from_str(&saved).expect("loads");
+        assert_eq!(loaded, km);
+        assert_eq!(loaded.action_for(paddle), Some(KeyAction::Bookmark));
     }
 
     #[test]

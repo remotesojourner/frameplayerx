@@ -47,8 +47,8 @@ impl App {
         }
     }
 
-    /// Physical keyboard and mouse shortcuts, remap capture, and text-field
-    /// routing.
+    /// Physical keyboard, mouse and gamepad shortcuts, remap capture, and
+    /// text-field routing.
     pub(super) fn keyboard_and_mouse(
         &mut self,
         input: &FrameInput,
@@ -58,7 +58,7 @@ impl App {
         raw_wheel_dy: f32,
         buzz: &mut Vec<(usize, f32, i64)>,
     ) {
-        use crate::evdev::{KmEvent, RawMouseButton};
+        use crate::evdev::KmEvent;
         use crate::km_bindings::{InputBind, KeyCode, Modifiers};
 
         let on_km_settings = self.panels[MAIN].visible
@@ -70,40 +70,22 @@ impl App {
 
         if let Some(target_action) = self.ui.km_listening {
             self.km_controls.clear();
-            for ev in events {
-                let captured = match *ev {
-                    KmEvent::Key {
-                        code,
-                        mods,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } => Some(InputBind::Key { code, mods }),
-                    KmEvent::MouseButton {
-                        button: RawMouseButton::Other(button),
-                        pressed: true,
-                        ..
-                    } => Some(InputBind::Mouse { button }),
-                    _ => None,
-                };
-                if let Some(bind) = captured {
-                    self.ui.km_listening = None;
-                    // Esc cancels, as a keyboard user expects.
-                    let cancel = bind == InputBind::key(KeyCode::Escape);
-                    let moved = (!cancel)
-                        .then(|| self.settings.keyboard_mouse.bind(target_action, bind))
-                        .flatten();
-                    if let Some(prev) = moved {
-                        self.ui.toast(tr!(
-                            "toast-km-rebound",
-                            input = bind.label(),
-                            action = prev.label()
-                        ));
-                    }
-                    self.panels[MAIN].request_repaint();
-                    self.last_activity = Instant::now();
-                    break;
+            if let Some(bind) = events.iter().find_map(KmEvent::pressed) {
+                self.ui.km_listening = None;
+                // Esc cancels, as a keyboard user expects.
+                let cancel = bind == InputBind::key(KeyCode::Escape);
+                let moved = (!cancel)
+                    .then(|| self.settings.keyboard_mouse.bind(target_action, bind))
+                    .flatten();
+                if let Some(prev) = moved {
+                    self.ui.toast(tr!(
+                        "toast-km-rebound",
+                        input = bind.label(self.ui.km_status.gamepad.unwrap_or_default()),
+                        action = prev.label()
+                    ));
                 }
+                self.panels[MAIN].request_repaint();
+                self.last_activity = Instant::now();
             }
             for km_cmd in cmds {
                 self.run_km_cmd(km_cmd, input, buzz);
@@ -112,7 +94,7 @@ impl App {
         }
 
         if let Some(target) = self.keyboard_target() {
-            self.km_controls.clear();
+            self.km_controls.clear_keys();
             let mut rest = Vec::new();
             for ev in events {
                 match ev {
@@ -236,6 +218,17 @@ impl App {
             crate::mouse::KmCmd::ToggleFollow => {
                 self.apply(Action::ToggleFollow);
             }
+            crate::mouse::KmCmd::Scroll(points) => {
+                if let Some(i) = self.pointer.hovered() {
+                    let pointable =
+                        frame::pointable(&mut self.panels, &mut self.perf, &mut self.scroll_strips);
+                    pointable[i].push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, points),
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
             crate::mouse::KmCmd::StepSpeed(dir) => {
                 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
                 let Some(p) = &self.playback else { return };
@@ -311,12 +304,12 @@ impl App {
                 buzz.push((self.pointer.active, 0.15, 10));
             }
             Cmd::Skip(dir) => {
-                self.apply(Action::SeekRelative(60.0 * dir as f64));
                 self.ui.toast(if dir > 0 {
                     tr!("toast-plus-minute")
                 } else {
                     tr!("toast-minus-minute")
                 });
+                self.apply(Action::SeekRelative(60.0 * dir as f64));
                 buzz.push((if dir > 0 { 1 } else { 0 }, 0.2, 14));
             }
             Cmd::Pitch(d) => {

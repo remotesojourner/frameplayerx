@@ -1,6 +1,8 @@
 //! Background work and its results: opening videos, scans, updates, drives.
 
 use super::*;
+use crate::folder_playback::{ScanError, scan_share};
+use std::sync::atomic::Ordering;
 
 type PlexLink = Option<(
     fp_sources::plex::auth::PlexCredentials,
@@ -15,7 +17,7 @@ pub(super) enum Job {
         result: Result<Vec<fp_core::source::Entry>, String>,
         new_key: Option<ui::ServerKey>,
     },
-    /// How far scanning library `source` got.
+    /// How far scanning library or share `source` got.
     ScanStatus {
         source: String,
         status: String,
@@ -24,6 +26,15 @@ pub(super) enum Job {
     ScanDone {
         source: String,
         result: Result<fp_library::ScanReport, String>,
+        told: bool,
+    },
+    /// Share `source` scanned, or why not to its end, with the key its SFTP
+    /// server shows in place of the trusted one; `stop`: the scan's flag to
+    /// give up. `told` as for [`Job::ScanDone`].
+    ShareScanned {
+        source: String,
+        stop: Arc<AtomicBool>,
+        result: Result<fp_library::ScanReport, (String, Option<ui::ServerKey>)>,
         told: bool,
     },
     Catalog {
@@ -191,6 +202,109 @@ impl App {
         }
     }
 
+    /// Scans source `source` if it is a library, unless it is being scanned
+    /// already; `force` and `told` as for [`Self::scan_libraries`].
+    pub(super) fn scan_source(&mut self, source: &str, force: bool, told: bool) {
+        match self.source_config(source) {
+            Some(fp_sources::SourceConfig::Library(_)) => {
+                self.scan_libraries(|l| l.id == source, force, told);
+            }
+            Some(c) if c.is_library() => self.scan_share(source, force, told),
+            _ => {}
+        }
+    }
+
+    /// Scans a share that is a library. Only when the viewer opens it or asks
+    /// for it: listing it wakes a server that sleeps, and tries a sign-in it
+    /// refused once more.
+    fn scan_share(&mut self, source: &str, force: bool, told: bool) {
+        if self.ui.scans.contains_key(source) {
+            return;
+        }
+        let Some(src) = self.services.opener.source(source) else {
+            return;
+        };
+        if let Some(l) = self.ui.library_page(source) {
+            l.error = None;
+            l.new_key = None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.share_scans.insert(source.to_string(), stop.clone());
+        self.ui
+            .scans
+            .insert(source.to_string(), tr!("scan-starting").into());
+        let source = source.to_string();
+        let lib = self.services.library.clone();
+        let tx = self.jobs.sender();
+        self.jobs.spawn("scan-share", move || {
+            let stopped = || stop.load(Ordering::Acquire);
+            let mut last = Instant::now();
+            let found = |count: usize| {
+                if last.elapsed() > Duration::from_secs(1) && !stopped() {
+                    last = Instant::now();
+                    let _ = tx.send(Job::ScanStatus {
+                        source: source.clone(),
+                        status: tr!("scan-progress", count = count),
+                    });
+                }
+            };
+            let result = scan_share(src.as_ref(), &lib, force, stopped, found);
+            Job::ShareScanned {
+                result: result.map_err(|e| match e {
+                    ScanError::Source(e) => (ui::errors::source(&e), sources::new_key(&e)),
+                    ScanError::Library(e) => (e.to_string(), None),
+                }),
+                source,
+                stop,
+                told,
+            }
+        });
+    }
+
+    /// Gives up on the scan of share `source`; whether there was one.
+    pub(super) fn stop_share_scan(&mut self, source: &str) -> bool {
+        let Some(stop) = self.share_scans.remove(source) else {
+            return false;
+        };
+        stop.store(true, Ordering::Release);
+        self.ui.scans.remove(source);
+        true
+    }
+
+    fn share_scanned(
+        &mut self,
+        source: &str,
+        stop: &AtomicBool,
+        result: Result<fp_library::ScanReport, (String, Option<ui::ServerKey>)>,
+        told: bool,
+    ) {
+        if stop.load(Ordering::Acquire) {
+            // It may have written more since it was told to stop.
+            let lib = &self.services.library;
+            let forgotten = match self.source_config(source) {
+                None => lib.forget_source(source),
+                Some(c) if !c.is_library() => lib.forget_waiting(source),
+                Some(_) => Ok(0),
+            };
+            if let Err(e) = forgotten {
+                log::warn!("letting go of the videos of {source}: {e}");
+            }
+            return;
+        }
+        self.share_scans.remove(source);
+        // The page says what went wrong for as long as it is open.
+        let mut told = told;
+        let result = result.map_err(|(error, new_key)| {
+            if let Some(l) = self.ui.library_page(source) {
+                l.error = Some(error.clone());
+                l.new_key = new_key;
+                told = false;
+            }
+            error
+        });
+        self.scanned(source, result, told);
+    }
+
     fn scanned(
         &mut self,
         source: &str,
@@ -318,23 +432,14 @@ impl App {
     }
 
     /// Opens `address` in Steam's browser, which shows over the app: the
-    /// headset has no other browser to hand it to.
+    /// headset has no other browser to hand it to. A PC has its own.
     pub(super) fn open_web_page(&mut self, address: &str) {
         if !address.starts_with("https://") || address.chars().any(char::is_control) {
             return;
         }
-        let url = format!("steam://openurl/{address}");
+        let address = address.to_string();
         self.jobs.spawn("open-web-page", move || {
-            let r = std::process::Command::new("steam")
-                .arg(&url)
-                .status()
-                .map_err(|e| e.to_string())
-                .and_then(|s| {
-                    s.success()
-                        .then_some(())
-                        .ok_or_else(|| format!("steam: {s}"))
-                });
-            Job::WebPageOpened(r)
+            Job::WebPageOpened(show_web_page(&address))
         });
     }
 
@@ -384,6 +489,10 @@ impl App {
             total: u.artifact.size,
         };
         self.jobs.spawn("update-install", move || {
+            let install = match updatable_dir() {
+                Ok(install) => install,
+                Err(why) => return Job::Update(UpdateStatus::Failed(why)),
+            };
             let dir = updates_dir();
             let cancel = AtomicBool::new(false);
             let mut last = Instant::now();
@@ -405,7 +514,6 @@ impl App {
                     .map_err(|e| e.to_string())
                 })
                 .and_then(|zip| {
-                    let install = fp_updater::current_install_dir().map_err(|e| e.to_string())?;
                     fp_updater::install::install_expecting(&zip, &install, &u.version)
                         .map_err(|e| e.to_string())
                 });
@@ -457,12 +565,24 @@ impl App {
                 if let Some(s) = self.ui.scans.get_mut(&source) {
                     *s = status;
                 }
+                // Listing a share can take a while: what is found shows.
+                if self.share_scans.contains_key(&source)
+                    && let Some(l) = self.ui.library_page(&source)
+                {
+                    l.grid.results = None;
+                }
             }
             Job::ScanDone {
                 source,
                 result,
                 told,
             } => self.scanned(&source, result, told),
+            Job::ShareScanned {
+                source,
+                stop,
+                result,
+                told,
+            } => self.share_scanned(&source, &stop, result, told),
             Job::Catalog {
                 source,
                 seq,
@@ -879,6 +999,7 @@ impl App {
             // Its source was locked while it opened.
             Ok(o) if self.locked_source_of(&o.playback.request).is_some() => {
                 o.playback.close(&self.services.library);
+                self.cast_opened(false);
             }
             Ok(mut o) => {
                 if retried && o.playback.player.stats().hardware {
@@ -922,6 +1043,7 @@ impl App {
                 if self.headset_off {
                     self.pause_unwatched();
                 }
+                self.cast_opened(true);
                 self.last_activity = Instant::now();
                 self.sub_key.clear();
                 self.ui.invalidate();
@@ -930,6 +1052,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("open failed: {e}");
+                self.cast_opened(false);
                 self.ui.open_error = Some(e);
             }
         }
@@ -1028,11 +1151,13 @@ impl App {
         self.panels[MAIN].request_repaint();
     }
 
-    /// The metadata worker's progress, shown while it makes thumbnails.
+    /// Shows what the metadata worker made. A toast says so once when it has
+    /// several videos to go through, not again when it goes on after playback.
     fn poll_worker(&mut self) {
         let Some(rx) = &self.services.worker_events else {
             return;
         };
+        let playing = self.playback.is_some() || self.ui.opening.is_some();
         for ev in rx.try_iter() {
             use fp_library::WorkerEvent as E;
             let (done, total) = match ev {
@@ -1058,10 +1183,13 @@ impl App {
                     self.ui.invalidate();
                     continue;
                 }
-                E::Idle { .. } => {
-                    if self.ui.worker_status.take().is_some() {
+                E::Idle { processed, failed } => {
+                    if processed + failed > 0 {
                         self.ui.invalidate();
                         self.thumbs.retry_failed();
+                    }
+                    if !playing {
+                        self.worker_told = false;
                     }
                     continue;
                 }
@@ -1071,12 +1199,17 @@ impl App {
                 }
                 E::Started { .. } | E::Stopped => continue,
             };
-            let doing = if self.settings.make_thumbnails {
-                tr!("worker-thumbnails")
-            } else {
-                tr!("worker-reading")
-            };
-            self.ui.worker_status = Some(format!("{doing} {done}/{total}"));
+            // Another message, such as a scan's, is read first.
+            let free = self.ui.current_toast().is_none() && self.ui.open_error.is_none();
+            if !self.worker_told && !playing && free && done < total {
+                self.worker_told = true;
+                self.ui.toast(if self.settings.make_thumbnails {
+                    tr!("toast-thumbnails", count = total)
+                } else {
+                    tr!("toast-reading-videos", count = total)
+                });
+                self.panels[MAIN].request_repaint();
+            }
             if done % 12 == 0 || done == total {
                 self.ui.invalidate();
                 self.thumbs.retry_failed();
@@ -1123,11 +1256,8 @@ impl App {
             .collect();
         self.mounts = now;
         if let Some(m) = added.first() {
-            let name = m
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            log::info!("drive mounted: {}", m.display());
+            let name = m.name();
+            log::info!("drive mounted: {}", m.mount.display());
             self.ui.toast(tr!("drive-found", name = name.as_str()));
             self.scan_libraries(|l| l.card.is_some(), false, false);
         } else {
@@ -1341,10 +1471,12 @@ impl App {
         if let Some(e) = req.entry.as_mut() {
             e.location = fp_core::volume::stable(&e.location).into_owned();
         }
+        self.cast_opens(&mut req);
         if let Some(source) = self.locked_source_of(&req) {
             let name = self.source_name(&source);
             self.ui.toast(tr!("source-is-locked", name = name));
             self.ask_pin(&source);
+            self.cast_opened(false);
             return;
         }
         self.close_subtitle_search();
@@ -1389,8 +1521,18 @@ impl App {
             return;
         }
         let title = self.ui.opening.take().unwrap_or_default();
-        log::warn!("gave up opening {title} after {} s", OPEN_TIMEOUT.as_secs());
+        log::warn!(
+            "gave up opening {} after {} s",
+            if self.cast.opening {
+                "a cast video"
+            } else {
+                &title
+            },
+            OPEN_TIMEOUT.as_secs()
+        );
         self.open_seq += 1;
+        self.cast.stop_opening();
+        self.cast_opened(false);
         let seconds = OPEN_TIMEOUT.as_secs();
         self.ui.open_error = Some(tr!(
             "open-timeout",
@@ -1419,6 +1561,25 @@ fn updates_dir() -> std::path::PathBuf {
     fp_core::dirs::data_dir().join("updates")
 }
 
+/// The app's folder, unless it was unpacked where the app keeps its library:
+/// an update would move that aside with the version before, and the next one
+/// delete it. On Windows updates move single files.
+fn updatable_dir() -> Result<std::path::PathBuf, String> {
+    use fp_core::dirs::{cache_dir, config_dir, data_dir};
+    let install = fp_updater::current_install_dir().map_err(|e| e.to_string())?;
+    if !cfg!(windows) && is_one_of(&install, &[config_dir(), data_dir(), cache_dir()]) {
+        let folder = install.display().to_string();
+        return Err(tr!("settings-update-in-library", folder = folder));
+    }
+    Ok(install)
+}
+
+/// Whether `dir` is one of `others`, by whatever path.
+fn is_one_of(dir: &std::path::Path, others: &[std::path::PathBuf]) -> bool {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    others.iter().any(|other| real(other) == real(dir))
+}
+
 /// Why an update check couldn't be made: GitHub turned away this network,
 /// until the local time it said.
 fn rate_limited(until: Option<u64>) -> String {
@@ -1433,9 +1594,65 @@ fn rate_limited(until: Option<u64>) -> String {
     }
 }
 
+#[cfg(not(windows))]
+fn show_web_page(address: &str) -> Result<(), String> {
+    use std::process::Command;
+    let mut open = if fp_core::on_a_pc() {
+        let mut open = Command::new("xdg-open");
+        // The library path is the launcher's, for our own libraries.
+        open.arg(address)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("LD_PRELOAD");
+        open
+    } else {
+        let mut steam = Command::new("steam");
+        steam.arg(format!("steam://openurl/{address}"));
+        steam
+    };
+    let status = open.status().map_err(|e| e.to_string())?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("{:?}: {status}", open.get_program()))
+}
+
+#[cfg(windows)]
+fn show_web_page(address: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let address: Vec<u16> = address.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated text; the rest may be null.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("open"),
+            address.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Above 32 means it worked; below, what went wrong.
+    (r > 32)
+        .then_some(())
+        .ok_or_else(|| std::io::Error::last_os_error().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_librarys_folder_is_known_by_whatever_path() {
+        let dir = std::env::temp_dir().join(format!("fp-own-folder-{}", std::process::id()));
+        let library = dir.join("frameplayerx");
+        std::fs::create_dir_all(&library).unwrap();
+        let own = [dir.join("missing"), library.clone()];
+        assert!(is_one_of(&library, &own));
+        assert!(is_one_of(&library.join("..").join("frameplayerx"), &own));
+        assert!(!is_one_of(&dir, &own));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_rate_limit_says_when_it_ends_by_the_headsets_clock() {
@@ -1445,5 +1662,61 @@ mod tests {
         let later = tr!("settings-update-rate-limited-later");
         assert_eq!(rate_limited(None), later);
         assert_eq!(rate_limited(Some(1)), later, "already over");
+    }
+
+    #[test]
+    fn thumbnails_are_announced_once_after_other_messages() {
+        use fp_library::WorkerEvent as E;
+        let settings = Settings {
+            check_updates: false,
+            ..Default::default()
+        };
+        let library = Library::open_in_memory().expect("in-memory library");
+        let mut app = App::new(settings, library);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.services.worker_events = Some(rx);
+        // The toast after one more event, gone by the next. Told by its count
+        // alone: other tests load languages meanwhile.
+        let said = |app: &mut App, e: E| {
+            tx.send(e).unwrap();
+            app.poll_worker();
+            let text = app.ui.toast.take().map(|(text, _)| text);
+            text.map(|t| {
+                if t.contains("40") {
+                    "40 videos"
+                } else {
+                    "other"
+                }
+            })
+        };
+        let made = |done, total| E::Processed {
+            id: fp_library::MediaId(1),
+            done,
+            total,
+            thumbnail: true,
+            warning: None,
+        };
+        let idle = || E::Idle {
+            processed: 1,
+            failed: 0,
+        };
+        let announced = Some("40 videos");
+
+        assert_eq!(said(&mut app, made(1, 1)), None, "a single video");
+        said(&mut app, idle());
+
+        app.ui.toast("Films scanned");
+        assert_eq!(said(&mut app, made(1, 40)), Some("other"));
+        assert_eq!(said(&mut app, made(2, 40)), announced);
+        assert_eq!(said(&mut app, made(3, 40)), None, "once");
+
+        // A video opened meanwhile holds the worker off.
+        app.ui.opening = Some("Film".into());
+        said(&mut app, idle());
+        app.ui.opening = None;
+        assert_eq!(said(&mut app, made(1, 37)), None, "it goes on");
+
+        said(&mut app, idle());
+        assert_eq!(said(&mut app, made(1, 40)), announced, "more videos later");
     }
 }

@@ -138,7 +138,7 @@ impl LibraryConfig {
         match &self.card {
             Some(c) if folder.is_empty() => format!("{}{}", fp_core::volume::SCHEME, c.id),
             Some(c) => format!("{}{}/{folder}", fp_core::volume::SCHEME, c.id),
-            None => folder.into_owned(),
+            None => fp_core::local::normal(&folder).into_owned(),
         }
     }
 }
@@ -166,6 +166,10 @@ pub struct HttpConfig {
     /// connections: on unless turned off, as some servers get slower.
     #[serde(default = "on")]
     pub parallel_downloads: bool,
+    /// Scan the share for videos and show them as a library, beside its
+    /// folders.
+    #[serde(default)]
+    pub library: bool,
 }
 
 /// A DLNA/UPnP media server.
@@ -238,6 +242,10 @@ pub struct SmbConfig {
     /// connections: on unless turned off, as some servers get slower.
     #[serde(default = "on")]
     pub parallel_downloads: bool,
+    /// Scan the share for videos and show them as a library, beside its
+    /// folders.
+    #[serde(default)]
+    pub library: bool,
 }
 
 /// A folder on an SFTP (SSH) server.
@@ -272,6 +280,10 @@ pub struct SftpConfig {
     /// connections: on unless turned off, as some servers get slower.
     #[serde(default = "on")]
     pub parallel_downloads: bool,
+    /// Scan the share for videos and show them as a library, beside its
+    /// folders.
+    #[serde(default)]
+    pub library: bool,
 }
 
 impl fmt::Debug for SftpConfig {
@@ -316,6 +328,10 @@ pub struct NfsConfig {
     /// connections: on unless turned off, as some servers get slower.
     #[serde(default = "on")]
     pub parallel_downloads: bool,
+    /// Scan the share for videos and show them as a library, beside its
+    /// folders.
+    #[serde(default)]
+    pub library: bool,
 }
 
 /// A Jellyfin or Emby media server (MediaBrowser API).
@@ -551,6 +567,24 @@ impl SourceConfig {
         }
     }
 
+    /// Whether its videos are scanned and shown as a library: always a
+    /// folder's on the headset or a card, and a share's when it is set so.
+    pub fn is_library(&self) -> bool {
+        matches!(self, SourceConfig::Library(_)) || self.share_library() == Some(true)
+    }
+
+    /// Whether a share is shown as a library too; `None` for the kinds that
+    /// can't be.
+    pub fn share_library(&self) -> Option<bool> {
+        match self {
+            SourceConfig::Http(c) | SourceConfig::WebDav(c) => Some(c.library),
+            SourceConfig::Smb(c) => Some(c.library),
+            SourceConfig::Sftp(c) => Some(c.library),
+            SourceConfig::Nfs(c) => Some(c.library),
+            _ => None,
+        }
+    }
+
     /// Where the source is (folder, URL, share), without secrets.
     pub fn address(&self) -> String {
         match self {
@@ -723,6 +757,7 @@ mod tests {
                 credentials: Some(Credentials::new("bob", "hunter2")),
                 insecure_tls: true,
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::DeoVr(FeedConfig {
                 id: "d".into(),
@@ -742,6 +777,7 @@ mod tests {
                 path: "vr".into(),
                 credentials: Some(Credentials::new("bob", "hunter2")),
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::MediaBrowser(MediaBrowserConfig {
                 id: "mb".into(),
@@ -766,6 +802,7 @@ mod tests {
                 key_passphrase: "hunter2".into(),
                 host_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA".into()),
                 parallel_downloads: false,
+                library: false,
             }),
         ]
     }
@@ -894,6 +931,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         }));
         for c in &configs {
             let dbg = format!("{c:?}");
@@ -903,5 +941,21 @@ mod tests {
         assert_eq!(configs[0].id(), "l");
         assert_eq!(configs[3].name(), "Share");
         assert!(configs[3].describe().contains("smb://nas.local/media/vr"));
+    }
+
+    #[test]
+    fn a_share_is_a_library_only_once_it_is_set_so() {
+        for mut config in sample() {
+            let mut saved = serde_json::to_value(&config).unwrap();
+            let had = saved.as_object_mut().unwrap().remove("library");
+            assert_eq!(had.is_some(), config.share_library().is_some());
+            // As an earlier version saved it.
+            assert_eq!(SourceConfig::deserialize(&saved).unwrap(), config);
+            assert!(!config.is_library() || config.kind() == SourceKind::Library);
+            if let SourceConfig::Smb(c) = &mut config {
+                c.library = true;
+                assert!(config.is_library());
+            }
+        }
     }
 }

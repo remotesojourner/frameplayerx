@@ -78,7 +78,11 @@ impl App {
             }
             Action::SeekRelative(d) => {
                 if let Some(p) = self.player() {
-                    p.seek_relative(d);
+                    if p.can_seek() {
+                        p.seek_relative(d);
+                    } else {
+                        self.ui.toast(tr!("player-no-skipping"));
+                    }
                 }
             }
             Action::StepFrame(forward) => {
@@ -370,6 +374,13 @@ impl App {
                     self.ui.toast(e.to_string());
                 }
             }
+            Action::AnswerCast(answer) => self.answer_cast(answer),
+            Action::ForgetCastDevices => self.forget_cast_devices(),
+            Action::MakeDiscoverable(on) => {
+                if let Some(remote) = &self.services.remote {
+                    remote.make_discoverable(on);
+                }
+            }
             Action::NewPairingCode => {
                 if let Some(h) = &self.services.remote {
                     h.new_pairing_code();
@@ -625,6 +636,7 @@ impl App {
         }
         if self.ui.opening.take().is_some() {
             self.open_seq += 1;
+            self.cast.stop_opening();
         }
         if let Some(h) = self.services.haptics() {
             h.clear();

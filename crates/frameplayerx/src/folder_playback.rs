@@ -1,9 +1,13 @@
-//! Collect videos for Play all when it includes subfolders.
+//! Walking a source's folders: for Play all when it includes subfolders, and
+//! for scanning a share that is a library.
 
 use crate::settings::DEFAULT_PLAY_ALL_LIMIT;
 use fp_core::source::{Entry, EntryKind};
+use fp_library::{Library, ScanReport};
 use fp_sources::{EntrySort, Source, SourceKind};
+use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 /// Folders listed at most in one walk, so links on a server that this can't
@@ -109,6 +113,90 @@ fn is_dav_child(source: &dyn Source, folder: &str, location: &str) -> bool {
     !parent.contains('\u{fffd}') && parent == fp_sources::urlutil::percent_decode(folder)
 }
 
+/// What a walk comes to.
+enum Step<'a> {
+    /// A folder and what is in it, within the walk's scope.
+    Listed(Vec<Entry>),
+    /// A folder below the first that couldn't be listed.
+    Unlisted(&'a str, fp_sources::Error),
+    /// A folder that is one listed before, under another location.
+    Again(&'a str),
+    /// More than [`MAX_FOLDERS`]: the rest aren't listed.
+    TooMany,
+}
+
+/// Goes through the folder `root` and every folder below it that `enter`
+/// takes, from the top, until `visit` breaks it off. `root_entries` is the
+/// first folder's listing, when there is one already.
+fn walk(
+    source: &dyn Source,
+    root: Option<&str>,
+    mut root_entries: Option<Vec<Entry>>,
+    cancelled: impl Fn() -> bool,
+    mut enter: impl FnMut(&Entry) -> bool,
+    mut visit: impl FnMut(Step<'_>) -> fp_sources::Result<ControlFlow<()>>,
+) -> fp_sources::Result<()> {
+    let stopped = || fp_sources::Error::from(std::io::Error::from(std::io::ErrorKind::Interrupted));
+    let mut pending = VecDeque::from([root.map(str::to_owned)]);
+    let mut folders = HashSet::new();
+    let webdav = source.kind() == SourceKind::WebDav;
+    let mut first = true;
+    while let Some(folder) = pending.pop_front() {
+        if cancelled() {
+            return Err(stopped());
+        }
+        if let Some(key) = Location::of_folder(source, folder.as_deref())
+            && !folders.insert(key)
+        {
+            if let Some(folder) = &folder
+                && visit(Step::Again(folder))?.is_break()
+            {
+                break;
+            }
+            continue;
+        }
+        if folders.len() > MAX_FOLDERS {
+            let _ = visit(Step::TooMany)?;
+            break;
+        }
+        let dav_folder = webdav
+            .then(|| dav_folder_key(source, folder.as_deref()))
+            .transpose()?;
+        let listed = root_entries
+            .take()
+            .map_or_else(|| source.list(folder.as_deref()), Ok);
+        let top = std::mem::take(&mut first);
+        let mut entries = match (listed, &folder) {
+            (Ok(entries), _) => entries,
+            (Err(e), Some(folder)) if !top => {
+                if visit(Step::Unlisted(folder, e))?.is_break() {
+                    break;
+                }
+                continue;
+            }
+            (Err(e), _) => return Err(e),
+        };
+        // Ordinary browsing shows the server's response. An automatic
+        // walk only follows URLs within this folder's Depth: 1 scope.
+        if let Some(folder) = &dav_folder {
+            entries.retain(|e| is_dav_child(source, folder, &e.location));
+        }
+        pending.extend(
+            entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Directory && enter(e))
+                .map(|e| Some(e.location.clone())),
+        );
+        if visit(Step::Listed(entries))?.is_break() {
+            break;
+        }
+    }
+    if cancelled() {
+        return Err(stopped());
+    }
+    Ok(())
+}
+
 /// The videos of the folder `root` and every folder below it, reusing the
 /// listing already on screen: the first [`ScanOptions::max_videos`] found,
 /// folder by folder from the top, then sorted. A scan with no limit calls
@@ -126,80 +214,138 @@ pub fn collect(
         .split_whitespace()
         .map(str::to_lowercase)
         .collect();
-    let mut pending = VecDeque::from([root.map(str::to_owned)]);
-    let mut folders = HashSet::new();
     let mut seen_videos = HashSet::new();
     let mut scan = Scan {
         videos: Vec::new(),
         incomplete: Incomplete::default(),
     };
-    let mut root_entries = Some(root_entries);
-    let webdav = source.kind() == SourceKind::WebDav;
-    'walk: while let Some(folder) = pending.pop_front() {
-        if cancelled() {
-            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-        }
-        if let Some(key) = Location::of_folder(source, folder.as_deref())
-            && !folders.insert(key)
-        {
-            continue;
-        }
-        if folders.len() > MAX_FOLDERS {
-            scan.incomplete.unavailable = true;
-            break;
-        }
-        let dav_folder = webdav
-            .then(|| dav_folder_key(source, folder.as_deref()))
-            .transpose()?;
-        let entries = if let Some(entries) = root_entries.take() {
-            entries
-        } else {
-            match source.list(folder.as_deref()) {
-                Ok(entries) => entries,
-                Err(_) => {
-                    scan.incomplete.unavailable = true;
-                    continue;
-                }
+    let visit = |step: Step<'_>| {
+        let entries = match step {
+            Step::Listed(entries) => entries,
+            Step::Again(_) => return Ok(ControlFlow::Continue(())),
+            Step::Unlisted(..) | Step::TooMany => {
+                scan.incomplete.unavailable = true;
+                return Ok(ControlFlow::Continue(()));
             }
         };
         for entry in entries {
-            // Ordinary browsing shows the server's response. An automatic
-            // walk only follows URLs within this folder's Depth: 1 scope.
-            if dav_folder
-                .as_ref()
-                .is_some_and(|folder| !is_dav_child(source, folder, &entry.location))
+            if entry.kind != EntryKind::Video {
+                continue;
+            }
+            let name = entry.name.to_lowercase();
+            if !words.iter().all(|w| name.contains(w.as_str()))
+                || !seen_videos.insert(Location::of(source, &entry.location))
             {
                 continue;
             }
-            match entry.kind {
-                EntryKind::Directory => pending.push_back(Some(entry.location)),
-                EntryKind::Video => {
-                    let name = entry.name.to_lowercase();
-                    if !words.iter().all(|w| name.contains(w.as_str()))
-                        || !seen_videos.insert(Location::of(source, &entry.location))
-                    {
-                        continue;
-                    }
-                    if let Some(limit) = options.max_videos
-                        && scan.videos.len() == limit
-                    {
-                        scan.incomplete.limit_reached = Some(limit);
-                        break 'walk;
-                    }
-                    if options.max_videos.is_none() && scan.videos.len() == DEFAULT_PLAY_ALL_LIMIT {
-                        large_scan();
-                    }
-                    scan.videos.push(entry);
-                }
-                _ => {}
+            if let Some(limit) = options.max_videos
+                && scan.videos.len() == limit
+            {
+                scan.incomplete.limit_reached = Some(limit);
+                return Ok(ControlFlow::Break(()));
             }
+            if options.max_videos.is_none() && scan.videos.len() == DEFAULT_PLAY_ALL_LIMIT {
+                large_scan();
+            }
+            scan.videos.push(entry);
         }
-    }
-    if cancelled() {
-        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-    }
+        Ok(ControlFlow::Continue(()))
+    };
+    walk(source, root, Some(root_entries), cancelled, |_| true, visit)?;
     fp_sources::sort_entries_by(&mut scan.videos, options.sort);
     Ok(scan)
+}
+
+/// Why a share wasn't scanned to its end; nothing was marked missing then.
+#[derive(Debug)]
+pub enum ScanError {
+    Source(fp_sources::Error),
+    Library(fp_library::Error),
+}
+
+impl From<fp_sources::Error> for ScanError {
+    fn from(e: fp_sources::Error) -> Self {
+        ScanError::Source(e)
+    }
+}
+
+impl From<fp_library::Error> for ScanError {
+    fn from(e: fp_library::Error) -> Self {
+        ScanError::Library(e)
+    }
+}
+
+/// Scans the share `source` for videos into `library`, folder by folder, and
+/// says in `found` how many there are so far. A folder that can't be listed
+/// is passed over, unless the server doesn't answer any more. `force` as for
+/// [`fp_library::ScanOptions::force`].
+pub fn scan_share(
+    source: &dyn Source,
+    library: &Library,
+    force: bool,
+    cancelled: impl Fn() -> bool,
+    mut found: impl FnMut(usize),
+) -> Result<ScanReport, ScanError> {
+    let options = fp_library::ScanOptions {
+        force,
+        ..Default::default()
+    };
+    let scan = RefCell::new(library.scan_source(source.id(), &options)?);
+    let mut unwritten = None;
+    let mut complete = true;
+    // A page can link to anywhere.
+    let ours = |e: &Entry| fp_sources::location_owner(&e.location).as_deref() == Some(source.id());
+    let enter = |folder: &Entry| {
+        if !ours(folder) {
+            return false;
+        }
+        let skip = fp_library::is_skipped_on_server(&folder.name);
+        if skip {
+            scan.borrow_mut().leave_out(&folder.location);
+        }
+        !skip
+    };
+    let visit = |step: Step<'_>| {
+        let mut scan = scan.borrow_mut();
+        match step {
+            Step::Listed(mut entries) => {
+                if cancelled() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                entries.retain(ours);
+                if let Err(e) = scan.folder(&entries) {
+                    unwritten = Some(e);
+                    return Ok(ControlFlow::Break(()));
+                }
+                found(scan.videos());
+            }
+            Step::Unlisted(folder, e) => {
+                // The folder above it still opens, unless the server went
+                // away.
+                let answers = source
+                    .parent(folder)
+                    .is_some_and(|above| source.list(Some(&above)).is_ok());
+                if !answers {
+                    return Err(e);
+                }
+                scan.unreadable(folder, e.to_string());
+            }
+            // Its videos are found where it was listed.
+            Step::Again(folder) => scan.leave_out(folder),
+            Step::TooMany => complete = false,
+        }
+        Ok(ControlFlow::Continue(()))
+    };
+    walk(source, None, None, &cancelled, enter, visit)?;
+    if let Some(e) = unwritten {
+        return Err(e.into());
+    }
+    let scan = scan.into_inner();
+    if complete {
+        Ok(scan.finish()?)
+    } else {
+        Ok(scan.stop())
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +368,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         })
         .unwrap();
         let server = thread::spawn(move || {
@@ -561,5 +708,156 @@ mod tests {
         assert_eq!(scan.incomplete, Incomplete::default());
         let names: Vec<_> = scan.videos.into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["nested.mp4", "root.mp4"]);
+    }
+
+    /// Every video of source `dav`, by its key, with whether it is missing.
+    fn indexed(library: &Library) -> Vec<(String, bool)> {
+        let mut rows: Vec<_> = library
+            .names()
+            .unwrap()
+            .into_iter()
+            .map(|(_, location)| {
+                let missing = library.get_by_location(&location).unwrap().unwrap().missing;
+                (
+                    fp_sources::location::decode(&location).unwrap().key,
+                    missing,
+                )
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn scan(source: &WebDavSource, library: &Library) -> Result<ScanReport, ScanError> {
+        scan_share(source, library, false, || false, |_| {})
+    }
+
+    #[test]
+    fn a_share_is_scanned_to_the_bottom_without_the_folders_a_nas_keeps() {
+        let (source, server) = dav(vec![
+            (
+                "/videos/",
+                "207 Multi-Status",
+                dav_list(&[
+                    ("/videos/Trip_360.mp4", false, 1),
+                    ("/videos/@eaDir/", true, 0),
+                    ("/videos/Films/", true, 0),
+                    ("/elsewhere/", true, 0),
+                ]),
+            ),
+            (
+                "/videos/Films/",
+                "207 Multi-Status",
+                dav_list(&[
+                    ("/videos/Films/Film.mkv", false, 2),
+                    ("/videos/Films/Film.srt", false, 2),
+                ]),
+            ),
+        ]);
+        let library = Library::open_in_memory().unwrap();
+        let counts = RefCell::new(Vec::new());
+        let report = scan_share(
+            &source,
+            &library,
+            false,
+            || false,
+            |n| counts.borrow_mut().push(n),
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!((report.added, report.errors.len()), (2, 0));
+        assert_eq!(counts.into_inner(), [1, 2]);
+        let film = fp_sources::location::encode("dav", "webdav", "Films/Film.mkv");
+        let film = library.get_by_location(&film).unwrap().unwrap();
+        assert_eq!(film.subtitles.len(), 1);
+    }
+
+    /// The rows after a second scan, of a share that had a video at its top
+    /// and one in each of two folders, by what the server says to that scan.
+    fn rescanned(
+        again: Vec<(&'static str, &'static str, String)>,
+    ) -> (Result<ScanReport, ScanError>, Vec<(String, bool)>) {
+        let top = || {
+            dav_list(&[
+                ("/videos/top.mp4", false, 1),
+                ("/videos/a/", true, 0),
+                ("/videos/b/", true, 0),
+            ])
+        };
+        let ok = "207 Multi-Status";
+        let mut responses = vec![
+            ("/videos/", ok, top()),
+            ("/videos/a/", ok, dav_list(&[("/videos/a/a.mp4", false, 1)])),
+            ("/videos/b/", ok, dav_list(&[("/videos/b/b.mp4", false, 1)])),
+        ];
+        responses.extend(again);
+        let (source, server) = dav(responses);
+        let library = Library::open_in_memory().unwrap();
+        assert_eq!(scan(&source, &library).unwrap().added, 3);
+        let result = scan(&source, &library);
+        server.join().unwrap();
+        (result, indexed(&library))
+    }
+
+    #[test]
+    fn a_folder_that_is_closed_keeps_its_videos_and_the_rest_is_scanned() {
+        let ok = "207 Multi-Status";
+        let folders = || dav_list(&[("/videos/a/", true, 0), ("/videos/b/", true, 0)]);
+        let (result, rows) = rescanned(vec![
+            ("/videos/", ok, folders()),
+            ("/videos/a/", "403 Forbidden", String::new()),
+            // Asked whether the server is still there.
+            ("/videos/", ok, folders()),
+            ("/videos/b/", ok, dav_list(&[])),
+        ]);
+        let report = result.unwrap();
+        assert_eq!((report.missing, report.errors.len()), (2, 1));
+        let row = |key: &str, missing| (key.to_string(), missing);
+        assert_eq!(
+            rows,
+            [
+                row("a/a.mp4", false),
+                row("b/b.mp4", true),
+                row("top.mp4", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_server_that_goes_away_during_a_scan_leaves_every_video_as_it_was() {
+        // Nothing listens there after its last answer.
+        for again in [
+            vec![],
+            vec![(
+                "/videos/",
+                "207 Multi-Status",
+                dav_list(&[("/videos/a/", true, 0)]),
+            )],
+        ] {
+            let (result, rows) = rescanned(again);
+            assert!(matches!(result, Err(ScanError::Source(_))));
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().all(|(_, missing)| !missing), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_scan_told_to_stop_marks_nothing_missing() {
+        let library = Library::open_in_memory().unwrap();
+        let old = fp_sources::location::encode("dav", "webdav", "old.mp4");
+        library
+            .upsert(&fp_library::MediaUpsert::new(&old, "dav"))
+            .unwrap();
+        let (source, server) = dav(vec![(
+            "/videos/",
+            "207 Multi-Status",
+            dav_list(&[("/videos/new.mp4", false, 1)]),
+        )]);
+        let checks = std::cell::Cell::new(0);
+        let stopped = || checks.replace(checks.get() + 1) > 0;
+        let result = scan_share(&source, &library, false, stopped, |_| {});
+        server.join().unwrap();
+        assert!(result.is_err());
+        assert_eq!(indexed(&library), [("old.mp4".to_string(), false)]);
     }
 }

@@ -7,6 +7,9 @@
 //! `frameplayerx --decode-bench FILE` decodes without a headset and prints
 //! the decoder and its frame rate.
 
+// No console window beside the app's own; see `use_terminal`.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[macro_use]
 mod i18n;
 mod app;
@@ -15,27 +18,37 @@ mod audio_track;
 mod battery;
 mod bindings;
 mod card_clip;
+#[cfg_attr(windows, path = "win/clipboard.rs")]
 mod clipboard;
 mod clock;
 mod controls;
 mod crash;
+#[cfg(target_os = "linux")]
+mod dbus;
 mod downloads;
 mod drives;
 mod evdev;
 mod file_tracks;
 mod folder_playback;
 mod follow;
+mod gamepad;
 mod gaze;
 mod hands_free;
+#[cfg(test)]
+mod hls_tests;
 mod image_cache;
 mod ime;
 mod jobs;
 mod km_bindings;
 mod libraries;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
 mod logger;
 mod loop_part;
 mod mouse;
 mod offline_plays;
+#[cfg(target_arch = "x86_64")]
+mod pc;
 mod perf;
 mod pin;
 mod playback;
@@ -55,16 +68,23 @@ mod trickplay;
 mod ui;
 mod watch;
 mod whats_new;
+#[cfg(windows)]
+mod win;
 mod world;
 
 use app::{App, FrameInput, LayerDraw};
 use fp_render::{Gpu, Renderer};
 use fp_xr::{QuadSubmit, SessionEvent, XrContext, XrSession};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use linux::chips;
+#[cfg(target_arch = "x86_64")]
+use pc::{launcher, window};
 use settings::Settings;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use win::chips;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -86,7 +106,7 @@ struct Args {
 const USAGE: &str = "usage: frameplayerx [--verbose] [--exit-after SECONDS] [FILE|URL]
        frameplayerx --preview OUT_DIR [--script FILE] [--size PIXELS] [FILE|URL]
        frameplayerx --info FILE      (print what FramePlayerX detects about a video)
-       frameplayerx --decode-bench FILE [--frames N] [--sw] [--seek SECONDS]
+       frameplayerx --decode-bench FILE [--frames N] [--sw] [--shared] [--seek SECONDS]
                    [--checksum N,N,...]  (decode only; print decoder and fps)
        frameplayerx --seek-test FILE|URL [--seeks N] [--step SECONDS] [--rounds N] [--sw]
                    [--play SECONDS] [--trace-reads] [--read-test SECONDS] [--read-ahead SECONDS]
@@ -123,6 +143,7 @@ fn parse_args() -> Result<Args, String> {
                     .and_then(|s| s.parse().ok())
                     .ok_or("--frames needs a number")?;
             }
+            "--shared" => a.bench_opts.share = true,
             "--sw" => {
                 a.bench_opts.hw = fp_media::HwDecode::Off;
                 a.seek_opts.hw = fp_media::HwDecode::Off;
@@ -185,6 +206,10 @@ fn parse_args() -> Result<Args, String> {
                     .filter_map(|s| s.trim().parse().ok())
                     .collect();
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            chips::LIST => {
+                std::process::exit(chips::print().is_err().into());
+            }
             "-v" | "--verbose" => a.verbose = true,
             "--version" => {
                 println!("FramePlayerX {}", env!("CARGO_PKG_VERSION"));
@@ -207,8 +232,9 @@ fn location(arg: &str) -> String {
         return arg.to_string();
     }
     std::env::current_dir()
-        .map(|d| d.join(arg).display().to_string())
-        .unwrap_or_else(|_| arg.to_string())
+        .ok()
+        .and_then(|d| fp_core::local::location(&d.join(arg)))
+        .unwrap_or_else(|| arg.to_string())
 }
 
 fn make_app(settings: Settings) -> Result<App, Error> {
@@ -222,7 +248,18 @@ fn make_app(settings: Settings) -> Result<App, Error> {
     }
 }
 
+/// Writes to the terminal the app was started from, if any, which Windows
+/// doesn't give a program with a window.
+#[cfg(windows)]
+fn use_terminal() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: a plain call, which fails without a terminal.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() {
+    #[cfg(windows)]
+    use_terminal();
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
@@ -242,6 +279,10 @@ fn main() {
             running::Start::Run(r) => Some(r),
             running::Start::AlreadyOpen => {
                 eprintln!("FramePlayerX is already open");
+                #[cfg(target_arch = "x86_64")]
+                if fp_core::on_a_pc() {
+                    window::show_other();
+                }
                 return;
             }
         }
@@ -252,9 +293,9 @@ fn main() {
     if let Some(w) = running.as_ref().and_then(|r| r.warning.as_ref()) {
         log::warn!("{w}");
     }
-    if args.bench.is_some() || args.seek_test.is_some() {
-        allow_hevc_10bit_headless();
-    }
+    let _renderer = (args.bench.is_some() || args.seek_test.is_some())
+        .then(allow_hardware_headless)
+        .flatten();
     if let Some(f) = &args.bench {
         std::process::exit(match bench(f, &args.bench_opts) {
             Ok(()) => 0,
@@ -289,17 +330,32 @@ fn main() {
     if let Err(e) = r {
         log::error!("{e}");
         eprintln!("FramePlayerX: {e}");
+        #[cfg(target_arch = "x86_64")]
+        if !headless && fp_core::on_a_pc() {
+            window::tell(&format!("{}\n\n{e}", tr!("window-failed")));
+        }
         std::process::exit(1);
     }
 }
 
-/// For the headless decode tools: decodes 10-bit HEVC in hardware when a
-/// renderer on this GPU could show it, as playback would.
-fn allow_hevc_10bit_headless() {
-    let shows = Gpu::headless()
-        .and_then(|gpu| Renderer::new(Arc::new(gpu), ash::vk::Format::R8G8B8A8_SRGB))
-        .is_ok_and(|r| r.shows_q10c());
-    fp_media::set_hevc_10bit_hardware(shows);
+/// Lets the hardware decoder do what `renderer` can show, on its GPU.
+fn allow_hardware(renderer: &Renderer) {
+    #[cfg(windows)]
+    fp_media::set_decoder_gpu(renderer.gpu().luid);
+    #[cfg(target_arch = "x86_64")]
+    fp_media::set_decoder_device(renderer.gpu().decoder.as_ref());
+    // Only the Frame's decoder writes 10 bits in a format of its own.
+    fp_media::set_hevc_10bit_hardware(renderer.shows_q10c() || fp_core::on_a_pc());
+    fp_media::set_shared_frames(renderer.reads_decoder_buffers());
+}
+
+/// For the headless decode tools: decodes in hardware what a renderer on this
+/// GPU could show, as playback would, while the renderer lives.
+fn allow_hardware_headless() -> Option<Renderer> {
+    let gpu = Gpu::headless().ok()?;
+    let renderer = Renderer::new(Arc::new(gpu), ash::vk::Format::R8G8B8A8_SRGB).ok()?;
+    allow_hardware(&renderer);
+    Some(renderer)
 }
 
 /// Prints container, streams and the detected VR format, and decodes the
@@ -456,8 +512,124 @@ fn exit_watchdog(limit: Duration) {
         });
 }
 
+/// Goes on as the same process, so Steam keeps it as the running game.
+#[cfg(unix)]
+fn restart_as(launcher: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    Err(std::process::Command::new(launcher)
+        .env(RESTARTED, "1")
+        .exec())
+}
+
+/// Windows can't replace a process, so this one starts another and ends.
+#[cfg(windows)]
+fn restart_as(launcher: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new(launcher)
+        .env(RESTARTED, "1")
+        .spawn()
+        .map(drop)
+}
+
 /// Set for the copy [`run_xr`] starts when it restarts.
 const RESTARTED: &str = "FRAMEPLAYERX_RESTARTED";
+
+/// Whether SteamVR may be asked for its headset yet.
+///
+/// Linux's library starts a server of its own when SteamVR isn't running, is
+/// refused for want of a headset, and ends that server seconds later. The
+/// SteamVR that Steam starts meanwhile uses the same one and ends with it. So
+/// it has to have a headset first: only then does its compositor run.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+fn may_ask_steamvr() -> bool {
+    !fp_core::on_a_pc() || linux::is_running("vrcompositor")
+}
+
+/// Windows' library looks for a running SteamVR itself, and the headset's is
+/// always there.
+#[cfg(not(all(target_arch = "x86_64", not(windows))))]
+fn may_ask_steamvr() -> bool {
+    true
+}
+
+/// Whether to go on waiting for SteamVR and a headset. `seen`: when SteamVR
+/// was last running; `start` starts it the first time.
+#[cfg(target_arch = "x86_64")]
+fn wait_for_headset(seen: &mut Option<Instant>, start: impl FnOnce() -> bool) -> bool {
+    /// How long SteamVR may take to start, or start again. On Linux Steam
+    /// starts it, and may have to start first.
+    const START: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 120 });
+    const AGAIN: Duration = Duration::from_secs(2);
+    if !fp_core::on_a_pc() {
+        return false;
+    }
+    #[cfg(windows)]
+    let running = win::system::is_running("vrserver.exe");
+    #[cfg(not(windows))]
+    let running = linux::is_running("vrserver");
+    if running {
+        window::show(window::Doing::Waiting);
+        *seen = Some(Instant::now());
+    } else {
+        window::show(window::Doing::Starting);
+        if seen.is_none() && !start() {
+            return false;
+        }
+        if seen.get_or_insert_with(Instant::now).elapsed() > START {
+            log::warn!("SteamVR isn't running");
+            return false;
+        }
+    }
+    let from = Instant::now();
+    while from.elapsed() < AGAIN && !window::closed() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !window::closed()
+}
+
+/// The app runs in the headset itself, which is always there.
+#[cfg(not(target_arch = "x86_64"))]
+fn wait_for_headset(_: &mut Option<Instant>, _: impl FnOnce() -> bool) -> bool {
+    false
+}
+
+/// Opens the window, and has the viewer pick what to run on where the PC has
+/// several graphics chips: those, and the one picked. `None` when they
+/// closed it.
+#[cfg(target_arch = "x86_64")]
+fn open_window(settings: &mut Settings) -> Option<(Vec<chips::Chip>, Option<usize>)> {
+    let chips = chips::to_pick_from();
+    if chips.is_empty() {
+        window::open();
+        return Some((chips, None));
+    }
+    let last = settings.graphics_chip.as_ref();
+    let last = chips.iter().position(|c| Some(&c.id) == last);
+    let names = chips.iter().map(|c| c.name.clone()).collect();
+    launcher::show(names, last.unwrap_or(0));
+    if !window::open() {
+        return Some((chips, last));
+    }
+    let picked = launcher::wait(window::closed)?;
+    window::redraw();
+    settings.graphics_chip = Some(chips[picked].id.clone());
+    if let Err(e) = settings.save(&Settings::path()) {
+        log::warn!("saving settings: {e}");
+    }
+    Some((chips, Some(picked)))
+}
+
+/// Starts SteamVR on a PC, on the graphics chip picked if there was one to
+/// pick.
+#[cfg(target_arch = "x86_64")]
+fn start_steamvr(chips: &[chips::Chip], picked: Option<usize>) -> bool {
+    match picked {
+        #[cfg(windows)]
+        Some(n) => chips::start_steamvr(&chips[n]),
+        #[cfg(not(windows))]
+        Some(n) => chips::start_steamvr(&chips[n], chips, || !window::closed()),
+        None => fp_xr::start_steamvr(),
+    }
+}
 
 fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Error> {
     // After a restart SteamVR may still be closing the previous session:
@@ -469,17 +641,49 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
     };
     // Found now: installing an update moves the running copy's folder aside.
     let launcher = fp_updater::current_install_dir()
-        .map(|d| d.join("frameplayerx.sh"))
+        .map(|d| {
+            d.join(if cfg!(windows) {
+                "frameplayerx.exe"
+            } else {
+                "frameplayerx.sh"
+            })
+        })
         .ok()
         .filter(|l| l.is_file());
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+    let mut settings = Settings::load(&Settings::path());
+    #[cfg(target_arch = "x86_64")]
+    if fp_core::on_a_pc() {
+        i18n::set_language(&settings.interface_language());
+    }
+    #[cfg(windows)]
+    let put_back = chips::PutBack::new();
+    #[cfg(target_arch = "x86_64")]
+    let (chips, picked) = match fp_core::on_a_pc().then(|| open_window(&mut settings)) {
+        Some(Some(picked)) => picked,
+        Some(None) => return Ok(()),
+        None => Default::default(),
+    };
+    #[cfg(target_arch = "x86_64")]
+    let start = || start_steamvr(&chips, picked);
+    #[cfg(not(target_arch = "x86_64"))]
+    let start = || false;
     let mut tries = 0;
+    let mut seen = None;
     let ctx = loop {
         tries += 1;
-        match XrContext::new("FramePlayerX") {
+        match XrContext::new("FramePlayerX", may_ask_steamvr, || {
+            wait_for_headset(&mut seen, start)
+        }) {
             Ok(c) => break Arc::new(c),
+            #[cfg(target_arch = "x86_64")]
+            Err(_) if window::closed() => return Ok(()),
             Err(e) if tries < attempts => {
                 log::info!("OpenXR not ready yet ({e}); retrying");
                 std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) if fp_core::on_a_pc() => {
+                return Err(format!("{}\n\n{e}", tr!("window-no-steamvr")).into());
             }
             Err(e) => {
                 return Err(format!("{e}\nIs SteamVR running? FramePlayerX needs an OpenXR runtime (the Steam Frame provides one).").into());
@@ -489,7 +693,6 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
     log::info!("OpenXR runtime {} on {}", ctx.runtime, ctx.system_name);
     let gpu = Arc::new(Gpu::new(&ctx.creator(), "FramePlayerX")?);
     log::info!("GPU {} ({})", gpu.device_name, gpu.driver);
-    let settings = Settings::load(&Settings::path());
     let mut session = XrSession::new(ctx.clone(), gpu.clone(), settings.display.eye_resolution)?;
     log::info!(
         "eye buffers {:?} {:?}; controller bindings {:?}",
@@ -498,8 +701,7 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
         session.bindings()
     );
     let mut renderer = Renderer::new(gpu.clone(), session.format)?;
-    fp_media::set_hevc_10bit_hardware(renderer.shows_q10c());
-    fp_media::set_shared_frames(renderer.reads_decoder_buffers());
+    allow_hardware(&renderer);
     let returning = fp_library::Library::exists_in(&fp_core::dirs::data_dir());
     let mut app = make_app(settings)?;
     app.enable_evdev();
@@ -536,6 +738,8 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
             ..Default::default()
         });
     }
+    #[cfg(target_arch = "x86_64")]
+    window::show(window::Doing::Running);
     let start = Instant::now();
     let mut last = Instant::now();
     let (mut quitting, mut restarting) = (false, false);
@@ -571,6 +775,15 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
         {
             log::info!("another copy was started and quit again");
             app.another_copy_started();
+        }
+        #[cfg(target_arch = "x86_64")]
+        if window::closed() && !quitting {
+            quitting = true;
+            // Without the headset on there is no session to end first.
+            if !session.is_running() {
+                break;
+            }
+            session.request_exit();
         }
         match session.poll()? {
             SessionEvent::Exit => break,
@@ -705,7 +918,8 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
         session.end_frame(frame, &submits)?;
         let want = app.settings.display;
         if display != Some(want) {
-            if display.map(|d| d.refresh_rate) != Some(want.refresh_rate) {
+            // On a PC it is set in SteamVR.
+            if !fp_core::on_a_pc() && display.map(|d| d.refresh_rate) != Some(want.refresh_rate) {
                 session.set_refresh_rate(want.refresh_rate);
             }
             if let Err(e) = session.set_eye_resolution(want.eye_resolution) {
@@ -786,6 +1000,8 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
         }
     }
     log::info!("{frames} frames, {video_frames} with video");
+    #[cfg(windows)]
+    drop(put_back);
     exit_watchdog(EXIT_WITHIN);
     let restart = launcher.filter(|_| restarting);
     if quitting && restart.is_none() {
@@ -794,6 +1010,8 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
     }
     renderer.wait_idle();
     app.shutdown();
+    #[cfg(target_arch = "x86_64")]
+    window::close();
     // All is saved: another copy may start.
     drop(running);
     drop(renderer);
@@ -802,9 +1020,9 @@ fn run_xr(args: &Args, mut running: Option<running::Running>) -> Result<(), Erro
     drop(ctx);
     if let Some(l) = restart {
         log::info!("restarting");
-        // The same process goes on, so Steam keeps it as the running game.
-        let e = std::process::Command::new(&l).env(RESTARTED, "1").exec();
-        log::warn!("{}: {e}", l.display());
+        if let Err(e) = restart_as(&l) {
+            log::warn!("{}: {e}", l.display());
+        }
     }
     log::info!("bye");
     Ok(())

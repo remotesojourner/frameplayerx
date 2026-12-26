@@ -892,7 +892,7 @@ impl Pointer {
             if stick.y.abs() > 0.2 && !p.display_only && !gripping {
                 p.push(Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, stick.y * 900.0 * dt),
+                    delta: egui::vec2(0.0, stick.y * crate::controls::SCROLL_SPEED * dt),
                     modifiers: Modifiers::NONE,
                 });
             }

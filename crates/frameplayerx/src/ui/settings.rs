@@ -11,60 +11,62 @@ use crate::audio_outputs::AudioOutput;
 use crate::settings::{AUTOMATIC, HapticDeviceConfig, SCREEN_HEIGHT_MAX, SoundSettings};
 use egui::{Align2, Color32, RichText, Sense, Vec2};
 
-fn tabs() -> [(SettingsTab, &'static str, &'static str); 12] {
+/// Each page's icon and name. The Frame controller, which the icon font
+/// lacks, is `None`.
+fn tabs() -> [(SettingsTab, Option<&'static str>, &'static str); 12] {
     [
         (
             SettingsTab::General,
-            icons::GEAR_SIX,
+            Some(icons::GEAR_SIX),
             tr!("settings-general"),
         ),
         (
             SettingsTab::Playback,
-            icons::PLAY_CIRCLE,
+            Some(icons::PLAY_CIRCLE),
             tr!("settings-playback"),
         ),
         (
             SettingsTab::VideoPosition,
-            icons::FRAME_CORNERS,
+            Some(icons::FRAME_CORNERS),
             tr!("settings-video-position"),
         ),
-        (SettingsTab::Picture, icons::SUN, tr!("settings-picture")),
+        (
+            SettingsTab::Picture,
+            Some(icons::SUN),
+            tr!("settings-picture"),
+        ),
         (
             SettingsTab::Sound,
-            icons::SPEAKER_HIGH,
+            Some(icons::SPEAKER_HIGH),
             tr!("settings-sound"),
         ),
         (
             SettingsTab::Passthrough,
-            icons::EYEGLASSES,
+            Some(icons::EYEGLASSES),
             tr!("settings-passthrough"),
         ),
-        (
-            SettingsTab::Controller,
-            icons::GAME_CONTROLLER,
-            tr!("settings-controller"),
-        ),
+        (SettingsTab::Controller, None, tr!("settings-controller")),
         (
             SettingsTab::BluetoothUsb,
-            icons::KEYBOARD,
+            Some(icons::KEYBOARD),
             tr!("settings-bluetooth-usb"),
         ),
         (
             SettingsTab::Haptics,
-            icons::VIBRATE,
+            Some(icons::VIBRATE),
             tr!("settings-haptics"),
         ),
         (
             SettingsTab::Remote,
-            icons::DEVICE_MOBILE,
+            Some(icons::DEVICE_MOBILE),
             tr!("settings-remote"),
         ),
         (
             SettingsTab::Updates,
-            icons::CLOUD_ARROW_DOWN,
+            Some(icons::CLOUD_ARROW_DOWN),
             tr!("settings-updates"),
         ),
-        (SettingsTab::About, icons::INFO, tr!("settings-about")),
+        (SettingsTab::About, Some(icons::INFO), tr!("settings-about")),
     ]
 }
 
@@ -134,7 +136,7 @@ pub fn settings(ui: &mut egui::Ui, v: &mut View) {
 }
 
 /// A category in the sidebar: icon and label, filled when selected.
-fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+fn side_tab(ui: &mut egui::Ui, icon: Option<&str>, label: &str, selected: bool) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -162,13 +164,14 @@ fn side_tab(ui: &mut egui::Ui, icon: &str, label: &str, selected: bool) -> egui:
         let fg = theme::TEXT_2
             .lerp_to_gamma(theme::TEXT, t)
             .lerp_to_gamma(Color32::WHITE, s);
-        p.text(
-            rect.left_center() + Vec2::new(30.0, 0.0),
-            Align2::CENTER_CENTER,
-            icon,
-            theme::icon(22.0),
-            fg.lerp_to_gamma(theme::ACCENT_HOVER, s),
-        );
+        let at = rect.left_center() + Vec2::new(30.0, 0.0);
+        let color = fg.lerp_to_gamma(theme::ACCENT_HOVER, s);
+        match icon {
+            Some(icon) => {
+                p.text(at, Align2::CENTER_CENTER, icon, theme::icon(22.0), color);
+            }
+            None => widgets::controller_mark(p, at, 24.0, color),
+        }
         // A long name in another language: smaller, then cut short.
         let room = rect.width() - 62.0;
         let mut size: f32 = 17.0;
@@ -380,14 +383,15 @@ fn general(ui: &mut egui::Ui, v: &mut View) {
             &mut s.clock_24_hour,
         );
         // Panels that trail the head can't be pointed at with it.
-        let hands_free = s.hands_free;
-        r.row(
-            tr!("settings-follow"),
-            Some(tr!("settings-follow-desc")),
-            |ui| {
-                ui.add_enabled_ui(!hands_free, |ui| widgets::switch(ui, &mut s.follow));
-            },
-        );
+        let head_points = s.head_points();
+        let desc = if head_points {
+            tr!("settings-follow-head")
+        } else {
+            tr!("settings-follow-desc")
+        };
+        r.row(tr!("settings-follow"), Some(desc), |ui| {
+            ui.add_enabled_ui(!head_points, |ui| widgets::switch(ui, &mut s.follow));
+        });
         r.switch(
             tr!("settings-haptic-devices"),
             Some(tr!("settings-haptic-devices-desc")),
@@ -447,11 +451,14 @@ fn general(ui: &mut egui::Ui, v: &mut View) {
             Some(tr!("settings-hardware-decoding-desc")),
             &mut s.hardware_decoding,
         );
-        r.switch(
-            tr!("settings-free-decoder"),
-            Some(tr!("settings-free-decoder-desc")),
-            &mut s.free_decoder,
-        );
+        // Only the Frame's decoder is short of room.
+        if !fp_core::on_a_pc() {
+            r.switch(
+                tr!("settings-free-decoder"),
+                Some(tr!("settings-free-decoder-desc")),
+                &mut s.free_decoder,
+            );
+        }
         r.switch(
             tr!("settings-perf-overlay"),
             Some(tr!("settings-perf-panel-desc")),
@@ -620,17 +627,20 @@ fn display(ui: &mut egui::Ui, d: &mut fp_core::display::Display) {
     use fp_core::display::{EYE_RESOLUTIONS, Foveation, REFRESH_RATES};
     heading(ui, tr!("settings-display"));
     widgets::rows(ui, |r| {
-        r.row(
-            tr!("settings-refresh-rate"),
-            Some(tr!("settings-refresh-rate-desc")),
-            |ui| {
-                for hz in REFRESH_RATES.into_iter().rev() {
-                    if widgets::chip(ui, &format!("{hz} Hz"), d.refresh_rate == hz).clicked() {
-                        d.refresh_rate = hz;
+        // A PC streams at the rate set in SteamVR.
+        if !fp_core::on_a_pc() {
+            r.row(
+                tr!("settings-refresh-rate"),
+                Some(tr!("settings-refresh-rate-desc")),
+                |ui| {
+                    for hz in REFRESH_RATES.into_iter().rev() {
+                        if widgets::chip(ui, &format!("{hz} Hz"), d.refresh_rate == hz).clicked() {
+                            d.refresh_rate = hz;
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+        }
         r.row(
             tr!("settings-render-resolution"),
             Some(tr!("settings-render-resolution-desc")),
@@ -1267,6 +1277,11 @@ fn remote(ui: &mut egui::Ui, v: &mut View) {
             &mut r.web_enabled,
         );
         rows.switch(
+            tr!("settings-cast"),
+            Some(tr!("settings-cast-desc")),
+            &mut r.cast_enabled,
+        );
+        rows.switch(
             tr!("settings-deovr-remote"),
             Some(tr!("settings-deovr-remote-desc")),
             &mut r.deovr_enabled,
@@ -1279,6 +1294,48 @@ fn remote(ui: &mut egui::Ui, v: &mut View) {
     let Some(hub) = &v.services.remote else {
         return;
     };
+    if hub.cast_addr().is_some() {
+        heading(ui, tr!("settings-cast-heading"));
+        let devices = v.settings.cast_devices.len();
+        let left = hub.discoverable_left();
+        widgets::rows(ui, |rows| {
+            let desc = match left {
+                Some(left) => tr!(
+                    "settings-cast-discoverable",
+                    time = super::fmt_time(left.as_secs_f64().ceil())
+                ),
+                None => tr!("settings-cast-find-desc").to_owned(),
+            };
+            rows.row(tr!("settings-cast-find"), Some(&desc), |ui| {
+                let (icon, text) = match left {
+                    Some(_) => (icons::X, tr!("settings-cast-discover-stop")),
+                    None => (icons::BROADCAST, tr!("settings-cast-discover")),
+                };
+                if widgets::button(ui, Some(icon), text, Kind::Secondary).clicked() {
+                    v.actions.push(Action::MakeDiscoverable(left.is_none()));
+                }
+                if left.is_some() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(500));
+                }
+            });
+            let count = tr!("settings-cast-devices", count = devices);
+            rows.row(&count, Some(tr!("settings-cast-devices-desc")), |ui| {
+                if devices == 0 {
+                    return;
+                }
+                let forget = widgets::button(
+                    ui,
+                    Some(icons::X),
+                    tr!("settings-cast-forget"),
+                    Kind::Secondary,
+                );
+                if forget.clicked() {
+                    v.actions.push(Action::ForgetCastDevices);
+                }
+            });
+        });
+    }
     if let Some(a) = hub.deovr_addr() {
         note(
             ui,

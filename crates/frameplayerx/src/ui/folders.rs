@@ -22,7 +22,7 @@ pub enum PlayAllStatus {
 
 /// Asks whether to trust the key an SFTP server showed in place of the one
 /// it had.
-fn new_key_card(ui: &mut egui::Ui, v: &mut View, source: &str, new: &ServerKey) {
+pub(super) fn new_key_card(ui: &mut egui::Ui, v: &mut View, source: &str, new: &ServerKey) {
     widgets::card(ui, |ui| {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 14))
@@ -127,7 +127,7 @@ pub fn page(ui: &mut egui::Ui, v: &mut View, trail: &[String], b: &mut Browse) -
             }
         }
     });
-    ui.horizontal(|ui| {
+    let bar = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let filter_changed = page::search_field(ui, &mut b.filter, tr!("folders-search"), 200.0);
         ui.add_space(12.0);
@@ -150,8 +150,14 @@ pub fn page(ui: &mut egui::Ui, v: &mut View, trail: &[String], b: &mut Browse) -
         if v.folder_play_all.is_some() && (filter_changed || sort_changed) {
             v.actions.push(Action::CancelFolderPlayAll);
         }
-        page::count_label(ui, &counts(&shown));
+        let by_name = v.settings.browse_sort == EntrySort::Name;
+        page::count_label(
+            ui,
+            &counts(&shown),
+            page::letters_for(by_name, shown.len(), &mut v.settings.show_letters),
+        )
     });
+    let letter = bar.inner.then(|| page::letters(ui)).flatten();
     ui.add_space(6.0);
     match &b.new_key {
         Some(k) => new_key_card(ui, v, &b.source, k),
@@ -213,6 +219,9 @@ pub fn page(ui: &mut egui::Ui, v: &mut View, trail: &[String], b: &mut Browse) -
     if !b.placed && !b.loading {
         area = area.vertical_scroll_offset(b.scrolled.get(&b.location).copied().unwrap_or(0.0));
         b.placed = true;
+    } else if let Some(letter) = letter {
+        let pitch = ROW + ui.spacing().item_spacing.y;
+        area = area.vertical_scroll_offset(letter_start(&shown, letter) as f32 * pitch);
     }
     let listed = area.show_list(ui, |ui| {
         if shown.is_empty() && !b.loading && b.error.is_none() {
@@ -282,6 +291,21 @@ fn play_all_status(ui: &mut egui::Ui, v: &mut View, status: PlayAllStatus) {
     });
 }
 
+/// Where `letter` starts in a listing sorted by name: among its folders or
+/// its videos, whichever it has more of.
+fn letter_start(shown: &[Entry], letter: char) -> usize {
+    let folders = shown
+        .iter()
+        .take_while(|e| e.kind == EntryKind::Directory)
+        .count();
+    let (above, part) = if folders * 2 >= shown.len() {
+        (0, &shown[..folders])
+    } else {
+        (folders, &shown[folders..])
+    };
+    above + fp_core::letters::start(part.iter().map(|e| &e.name), letter, false)
+}
+
 /// "3 folders · 12 videos".
 fn counts(shown: &[Entry]) -> String {
     let count = |k| shown.iter().filter(|e| e.kind == k).count();
@@ -326,11 +350,13 @@ fn watch_marks(painter: &egui::Painter, pic: egui::Rect, e: &Entry) {
     }
 }
 
+/// Height of a folder's or video's row.
+const ROW: f32 = 88.0;
+
 /// One folder or video: whether it was clicked, and whether a video's "…"
 /// was (Play next, Add to queue, Add to playlist).
 fn row(ui: &mut egui::Ui, v: &mut View, e: &Entry) -> (bool, bool) {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
     if !ui.is_rect_visible(rect) {
         return (false, false);
     }
@@ -449,4 +475,29 @@ fn row(ui: &mut egui::Ui, v: &mut View, e: &Entry) -> (bool, bool) {
         more = m.tip(tip).clicked();
     }
     (resp.clicked() && !more, more)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_letter_goes_among_whichever_there_is_more_of() {
+        let listing = |folders: &[&str], videos: &[&str]| -> Vec<Entry> {
+            let folders = folders.iter().map(|n| fp_sources::dir_entry(*n, *n, None));
+            let videos = videos.iter();
+            folders
+                .chain(videos.map(|n| fp_sources::file_entry(*n, *n, None, None)))
+                .collect()
+        };
+        let films = listing(
+            &["Extras", "Zoo"],
+            &["Alps.mkv", "Beach.mkv", "beach 2.mkv"],
+        );
+        assert_eq!(letter_start(&films, 'B'), 3);
+        assert_eq!(letter_start(&films, '#'), 2);
+        let folders = listing(&["Alps", "Beach", "Lake"], &["Trailer.mkv"]);
+        assert_eq!(letter_start(&folders, 'B'), 1);
+        assert_eq!(letter_start(&folders, 'T'), 3);
+    }
 }

@@ -1,14 +1,21 @@
-//! Physical keyboard and mouse input on Linux via `/dev/input/event*`.
+//! Keyboard, mouse and gamepad input on Linux via `/dev/input/event*`; on a
+//! PC only gamepads, the rest coming from the app's window ([`crate::pc`]).
 //!
 //! FramePlayerX runs directly against OpenXR without a desktop window, so
-//! Bluetooth and USB keyboards, mice, trackpads and media remotes are read
-//! non-exclusively (`O_NONBLOCK`, never `EVIOCGRAB`) from `evdev`, and only
+//! Bluetooth and USB keyboards, mice, trackpads, media remotes and gamepads are
+//! read non-exclusively (`O_NONBLOCK`, never `EVIOCGRAB`) from `evdev`, and only
 //! those: the headset's own buttons are on other buses. `inotify` watches
-//! `/dev/input` so devices paired or woken mid-video attach at once. While the OpenXR session does not have focus, incoming events are
-//! discarded and held keys/buttons are released so SteamVR overlay input never
-//! leaks into the player.
+//! `/dev/input` so devices paired or woken mid-video attach at once. While the
+//! OpenXR session does not have focus, incoming events are discarded and held
+//! keys/buttons are released so SteamVR overlay input never leaks into the
+//! player.
 
-use crate::km_bindings::{KeyCode, Modifiers, MouseBtn};
+// What only Linux has is still built and tested on Windows.
+#![cfg_attr(windows, allow(dead_code))]
+
+use crate::gamepad::{self, PadChange, PadNames};
+use crate::km_bindings::{InputBind, KeyCode, Modifiers, MouseBtn};
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 
 /// Mouse buttons reported by `evdev`, including left click.
@@ -18,7 +25,7 @@ pub enum RawMouseButton {
     Other(MouseBtn),
 }
 
-/// One normalized keyboard or mouse event for [`crate::app::App`].
+/// One normalized keyboard, mouse or gamepad event for [`crate::app::App`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum KmEvent {
     Key {
@@ -35,18 +42,53 @@ pub enum KmEvent {
     },
     /// Relative pointer motion in counts (right and down positive, as on a
     /// desk).
-    MouseMove { dx: f32, dy: f32 },
+    MouseMove {
+        dx: f32,
+        dy: f32,
+    },
     /// Scroll wheel motion in notches (up and right positive).
-    MouseWheel { dx: f32, dy: f32 },
+    MouseWheel {
+        dx: f32,
+        dy: f32,
+    },
+    Pad(PadChange),
 }
 
-/// Connected keyboard/mouse summary for Settings › Bluetooth and USB.
+impl KmEvent {
+    /// The key or button this presses, if an action can be given to it.
+    pub fn pressed(&self) -> Option<InputBind> {
+        match *self {
+            KmEvent::Key {
+                code,
+                mods,
+                pressed: true,
+                repeat: false,
+                ..
+            } => Some(InputBind::Key { code, mods }),
+            KmEvent::MouseButton {
+                button: RawMouseButton::Other(button),
+                pressed: true,
+                ..
+            } => Some(InputBind::Mouse { button }),
+            KmEvent::Pad(change) if change.push > 0.0 && !change.held => {
+                Some(InputBind::pad(change.button))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Connected devices for Settings › Bluetooth and USB.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceStatus {
-    /// Readable keyboards, mice, trackpads and media remotes, deduplicated.
+    /// Those that can be read, deduplicated.
     pub connected: Vec<String>,
     /// One of them has letter keys, so typing needs no floating keyboard.
     pub keyboard: bool,
+    /// One of them has keys, if only a media remote's.
+    pub keys: bool,
+    /// One of them is a gamepad, with its buttons named so.
+    pub gamepad: Option<PadNames>,
     /// Matching devices present in `/sys/class/input` whose `/dev/input/event*`
     /// node returned `EACCES`.
     pub denied: Vec<String>,
@@ -75,11 +117,12 @@ pub struct Capabilities {
     pub mouse: bool,
     pub touchpad: bool,
     pub hi_res_wheel: bool,
+    pub gamepad: bool,
 }
 
 impl Capabilities {
     pub fn relevant(self) -> bool {
-        self.keyboard || self.mouse || self.touchpad
+        self.keyboard || self.mouse || self.touchpad || self.gamepad
     }
 }
 
@@ -126,7 +169,6 @@ pub fn classify_device(
     const ABS_X: usize = 0x00;
     const ABS_Y: usize = 0x01;
     const BTN_LEFT: usize = 0x110;
-    const BTN_SOUTH: usize = 0x130;
     const INPUT_PROP_POINTER: usize = 0x00;
 
     let has_key = sysfs_has_bit(ev, EV_KEY);
@@ -134,7 +176,11 @@ pub fn classify_device(
     let media = [113usize, 114, 115, 163, 164, 165, 200, 207]
         .into_iter()
         .any(|b| sysfs_has_bit(key, b));
-    let gamepad = sysfs_has_bit(key, BTN_SOUTH);
+    let gamepad = has_key
+        && gamepad::is_gamepad(
+            |b| sysfs_has_bit(key, b),
+            |a| sysfs_has_bit(ev, EV_ABS) && sysfs_has_bit(abs, a),
+        );
     let letters = has_key && alpha_count >= 10;
     let keyboard = letters || (has_key && media && !gamepad);
 
@@ -159,6 +205,8 @@ pub fn classify_device(
         mouse,
         touchpad,
         hi_res_wheel,
+        // A receiver for several devices can claim a gamepad's buttons too.
+        gamepad: gamepad && !letters && !mouse && !touchpad,
     }
 }
 
@@ -286,11 +334,19 @@ pub fn us_qwerty_text(code: KeyCode, mods: Modifiers, caps_lock: bool) -> Option
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::gamepad::{Pad, PadInfo, SteamCopies};
     use std::collections::HashMap;
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
+    /// How long after a gamepad connects Steam may take to say it has made a
+    /// copy of it.
+    const STEAM_COPY_WAIT: Duration = Duration::from_secs(1);
+
+    const EV_SYN: u16 = 0x00;
+    const SYN_DROPPED: u16 = 3;
     const EV_KEY: u16 = 0x01;
     const EV_REL: u16 = 0x02;
     const EV_ABS: u16 = 0x03;
@@ -329,7 +385,7 @@ mod linux {
         options: *const c_char,
     }
 
-    struct XkbTranslator {
+    pub struct XkbTranslator {
         _lib: libloading::Library,
         ctx: *mut c_void,
         keymap: *mut c_void,
@@ -339,6 +395,8 @@ mod linux {
         state_unref: unsafe extern "C" fn(*mut c_void),
         state_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
         state_update_key: unsafe extern "C" fn(*mut c_void, u32, u32) -> u32,
+        #[cfg(target_arch = "x86_64")]
+        state_update_mask: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> u32,
         state_key_get_utf8: unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
         state_key_get_one_sym: unsafe extern "C" fn(*mut c_void, u32) -> u32,
         compose: Option<Compose>,
@@ -387,6 +445,50 @@ mod linux {
         }
 
         fn with_layout(layout: &str, variant: &str, locale: &str) -> Option<Self> {
+            let c_layout = CString::new(layout).ok();
+            let c_variant = CString::new(variant).ok();
+            let names = XkbRuleNames {
+                rules: std::ptr::null(),
+                model: std::ptr::null(),
+                layout: c_layout.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                variant: c_variant.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                options: std::ptr::null(),
+            };
+            Self::with_keymap(locale, |lib, ctx| {
+                // SAFETY: a stable C ABI symbol, called with a valid context
+                // and names that outlive the call.
+                unsafe {
+                    let keymap_new: unsafe extern "C" fn(
+                        *mut c_void,
+                        *const XkbRuleNames,
+                        u32,
+                    ) -> *mut c_void = *lib.get(b"xkb_keymap_new_from_names\0").ok()?;
+                    Some(keymap_new(ctx, &names, 0))
+                }
+            })
+        }
+
+        /// With the layout the desktop uses now, else as [`Self::new`].
+        #[cfg(target_arch = "x86_64")]
+        pub fn of_the_screen() -> Option<Self> {
+            Self::with_keymap(&compose_locale(), |_, ctx| x_servers_keymap(ctx)).or_else(Self::new)
+        }
+
+        /// What a key types with the X server's modifiers and layout group
+        /// held.
+        #[cfg(target_arch = "x86_64")]
+        pub fn text(&mut self, evdev_code: u16, mods: u16, group: u16) -> Option<String> {
+            // SAFETY: `self.state` is a valid `xkb_state`.
+            unsafe {
+                (self.state_update_mask)(self.state, mods.into(), 0, 0, 0, 0, group.into());
+            }
+            self.typed(u32::from(evdev_code) + 8)
+        }
+
+        fn with_keymap(
+            locale: &str,
+            make: impl FnOnce(&libloading::Library, *mut c_void) -> Option<*mut c_void>,
+        ) -> Option<Self> {
             // SAFETY: loading the system's shared `libxkbcommon.so.0` and
             // looking up its stable C ABI symbols.
             unsafe {
@@ -395,11 +497,6 @@ mod linux {
                     *lib.get(b"xkb_context_new\0").ok()?;
                 let context_unref: unsafe extern "C" fn(*mut c_void) =
                     *lib.get(b"xkb_context_unref\0").ok()?;
-                let keymap_new: unsafe extern "C" fn(
-                    *mut c_void,
-                    *const XkbRuleNames,
-                    u32,
-                ) -> *mut c_void = *lib.get(b"xkb_keymap_new_from_names\0").ok()?;
                 let keymap_unref: unsafe extern "C" fn(*mut c_void) =
                     *lib.get(b"xkb_keymap_unref\0").ok()?;
                 let state_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
@@ -408,6 +505,8 @@ mod linux {
                     *lib.get(b"xkb_state_unref\0").ok()?;
                 let state_update_key: unsafe extern "C" fn(*mut c_void, u32, u32) -> u32 =
                     *lib.get(b"xkb_state_update_key\0").ok()?;
+                #[cfg(target_arch = "x86_64")]
+                let state_update_mask = *lib.get(b"xkb_state_update_mask\0").ok()?;
                 let state_key_get_utf8: unsafe extern "C" fn(
                     *mut c_void,
                     u32,
@@ -421,16 +520,7 @@ mod linux {
                 if ctx.is_null() {
                     return None;
                 }
-                let c_layout = CString::new(layout).ok();
-                let c_variant = CString::new(variant).ok();
-                let names = XkbRuleNames {
-                    rules: std::ptr::null(),
-                    model: std::ptr::null(),
-                    layout: c_layout.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                    variant: c_variant.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                    options: std::ptr::null(),
-                };
-                let keymap = keymap_new(ctx, &names, 0);
+                let keymap = make(&lib, ctx).unwrap_or(std::ptr::null_mut());
                 if keymap.is_null() {
                     context_unref(ctx);
                     return None;
@@ -452,6 +542,8 @@ mod linux {
                     state_unref,
                     state_new,
                     state_update_key,
+                    #[cfg(target_arch = "x86_64")]
+                    state_update_mask,
                     state_key_get_utf8,
                     state_key_get_one_sym,
                     compose,
@@ -519,6 +611,62 @@ mod linux {
             }
             // SAFETY: `self.state` is valid; `utf8` passes its buffer.
             utf8(|buf, len| unsafe { (self.state_key_get_utf8)(self.state, xkb_key, buf, len) })
+        }
+    }
+
+    /// The X server's keymap for the context `ctx`, null if it gives none.
+    #[cfg(target_arch = "x86_64")]
+    fn x_servers_keymap(ctx: *mut c_void) -> Option<*mut c_void> {
+        type Connection = *mut c_void;
+        // SAFETY: stable C ABI symbols of the system's libraries, called with
+        // a connection of our own that is closed after the last use.
+        unsafe {
+            let xcb = libloading::Library::new("libxcb.so.1").ok()?;
+            let x11 = libloading::Library::new("libxkbcommon-x11.so.0").ok()?;
+            let connect: unsafe extern "C" fn(*const c_char, *mut c_int) -> Connection =
+                *xcb.get(b"xcb_connect\0").ok()?;
+            let has_error: unsafe extern "C" fn(Connection) -> c_int =
+                *xcb.get(b"xcb_connection_has_error\0").ok()?;
+            let disconnect: unsafe extern "C" fn(Connection) =
+                *xcb.get(b"xcb_disconnect\0").ok()?;
+            let set_up: unsafe extern "C" fn(
+                Connection,
+                u16,
+                u16,
+                c_int,
+                *mut u16,
+                *mut u16,
+                *mut u8,
+                *mut u8,
+            ) -> c_int = *x11.get(b"xkb_x11_setup_xkb_extension\0").ok()?;
+            let keyboard: unsafe extern "C" fn(Connection) -> i32 =
+                *x11.get(b"xkb_x11_get_core_keyboard_device_id\0").ok()?;
+            let keymap_new: unsafe extern "C" fn(
+                *mut c_void,
+                Connection,
+                i32,
+                c_int,
+            ) -> *mut c_void = *x11.get(b"xkb_x11_keymap_new_from_device\0").ok()?;
+
+            let none = std::ptr::null_mut;
+            let conn = connect(std::ptr::null(), std::ptr::null_mut());
+            let ready = has_error(conn) == 0
+                && set_up(
+                    conn,
+                    1,
+                    0,
+                    0,
+                    none(),
+                    none(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 1;
+            let device = if ready { keyboard(conn) } else { -1 };
+            let keymap = (device >= 0).then(|| keymap_new(ctx, conn, device, 0));
+            disconnect(conn);
+            // The keymap may point into it.
+            std::mem::forget(x11);
+            keymap
         }
     }
 
@@ -662,6 +810,9 @@ mod linux {
         touching: bool,
         last_abs: [Option<i32>; 2],
         abs_scale: [f32; 2],
+        pad: Option<Pad>,
+        /// Names for a pad that is Steam's copy of another.
+        copied_names: Option<PadNames>,
     }
 
     impl Drop for OpenDevice {
@@ -679,9 +830,13 @@ mod linux {
         devices: HashMap<PathBuf, OpenDevice>,
         denied: BTreeSet<String>,
         rescan_needed: bool,
+        /// Look again for what Steam has made copies of.
+        rescan_at: Option<Instant>,
         was_focused: bool,
         caps_lock: bool,
         xkb: Option<XkbTranslator>,
+        /// Leave keyboards and mice alone.
+        only_gamepads: bool,
         debug: bool,
         warned_eacces: bool,
     }
@@ -705,6 +860,16 @@ mod linux {
 
     impl EvdevReader {
         pub fn new() -> Self {
+            Self::reading(false)
+        }
+
+        /// One that reads gamepads only.
+        #[cfg(target_arch = "x86_64")]
+        pub fn gamepads() -> Self {
+            Self::reading(true)
+        }
+
+        fn reading(only_gamepads: bool) -> Self {
             // SAFETY: `inotify_init1` with `IN_NONBLOCK | IN_CLOEXEC` has no
             // preconditions; `/dev/input` is a valid NUL-terminated path.
             let inotify_fd = unsafe {
@@ -722,13 +887,15 @@ mod linux {
                 devices: HashMap::new(),
                 denied: BTreeSet::new(),
                 rescan_needed: true,
+                rescan_at: None,
                 was_focused: true,
                 caps_lock: false,
-                xkb: XkbTranslator::new(),
+                xkb: (!only_gamepads).then(XkbTranslator::new).flatten(),
+                only_gamepads,
                 debug,
                 warned_eacces: false,
             };
-            reader.scan_devices();
+            reader.scan_devices(&mut Vec::new());
             reader
         }
 
@@ -746,6 +913,11 @@ mod linux {
             DeviceStatus {
                 connected,
                 keyboard: self.devices.values().any(|d| d.caps.letters),
+                keys: self.devices.values().any(|d| d.caps.keyboard),
+                gamepad: self
+                    .devices
+                    .values()
+                    .find_map(|d| d.pad.as_ref().map(|p| d.copied_names.unwrap_or(p.names()))),
                 denied,
             }
         }
@@ -782,12 +954,14 @@ mod linux {
                     break;
                 }
                 self.rescan_needed = true;
+                self.rescan_at = Some(Instant::now() + STEAM_COPY_WAIT);
             }
         }
 
-        fn scan_devices(&mut self) {
+        fn scan_devices(&mut self, out: &mut Vec<KmEvent>) {
             self.rescan_needed = false;
             self.denied.clear();
+            let copies = steam_copies();
             let Ok(entries) = std::fs::read_dir("/sys/class/input") else {
                 return;
             };
@@ -799,8 +973,15 @@ mod linux {
                     continue;
                 }
                 let dev_path = PathBuf::from("/dev/input").join(&fname);
-                present.insert(dev_path.clone());
-                if self.devices.contains_key(&dev_path) {
+                if let Some(open) = self.devices.get(&dev_path) {
+                    // One Steam has copied since is closed.
+                    let read = open
+                        .pad
+                        .as_ref()
+                        .is_none_or(|p| copies.reads(&p.info, &open.name));
+                    if read {
+                        present.insert(dev_path);
+                    }
                     continue;
                 }
                 let sys_dev = entry.path().join("device");
@@ -818,7 +999,26 @@ mod linux {
                     &read("capabilities/abs"),
                     &read("properties"),
                 );
-                if !caps.relevant() {
+                if !caps.relevant() || self.only_gamepads && !caps.gamepad {
+                    continue;
+                }
+                let mut pad_info = caps.gamepad.then(|| {
+                    let id = |f: &str| u16::from_str_radix(read(f).trim(), 16).unwrap_or(0);
+                    let keys = read("capabilities/key");
+                    PadInfo {
+                        bus: id("id/bustype"),
+                        vendor: id("id/vendor"),
+                        product: id("id/product"),
+                        version: id("id/version"),
+                        keys: gamepad::key_codes()
+                            .filter(|&c| sysfs_has_bit(&keys, c.into()))
+                            .collect(),
+                        axes: Default::default(),
+                    }
+                });
+                if let Some(info) = &pad_info
+                    && !copies.reads(info, &raw_name)
+                {
                     continue;
                 }
                 let clean = clean_device_name(if raw_name.trim().is_empty() {
@@ -855,12 +1055,24 @@ mod linux {
                 } else {
                     [1.0, 1.0]
                 };
-                if self.debug {
-                    let (kb, mouse, pad) = (caps.keyboard, caps.mouse, caps.touchpad);
+                if let Some(info) = &mut pad_info {
+                    let abs = read("capabilities/abs");
+                    info.axes = gamepad::axis_codes()
+                        .filter(|&a| sysfs_has_bit(&abs, a.into()))
+                        .filter_map(|a| abs_info(fd, a).map(|i| (a, (i.minimum, i.maximum))))
+                        .collect();
                     log::info!(
-                        "evdev attached {clean} ({dev_path:?}): kb={kb} mouse={mouse} pad={pad}"
+                        "gamepad {clean}: {:04x}:{:04x} version {:04x} bus {:x}",
+                        info.vendor,
+                        info.product,
+                        info.version,
+                        info.bus
                     );
                 }
+                if self.debug {
+                    log::info!("evdev attached {clean} ({dev_path:?}): {caps:?}");
+                }
+                present.insert(dev_path.clone());
                 self.devices.insert(
                     dev_path,
                     OpenDevice {
@@ -872,18 +1084,43 @@ mod linux {
                         touching: false,
                         last_abs: [None, None],
                         abs_scale,
+                        copied_names: copies
+                            .original(&raw_name)
+                            .filter(|_| pad_info.as_ref().is_some_and(PadInfo::is_steam_copy))
+                            .map(|(vendor, _)| gamepad::copied_names(vendor)),
+                        pad: pad_info.map(Pad::new),
                     },
                 );
             }
-            self.devices.retain(|p, _| present.contains(p));
+            let gone: Vec<PathBuf> = self
+                .devices
+                .keys()
+                .filter(|p| !present.contains(*p))
+                .cloned()
+                .collect();
+            for path in gone {
+                self.close(&path, out);
+            }
+        }
+
+        fn close(&mut self, path: &Path, out: &mut Vec<KmEvent>) {
+            if let Some(dev) = self.devices.remove(path) {
+                if self.debug {
+                    let name = &dev.name;
+                    log::info!("evdev detached {name} ({path:?})");
+                }
+                let mods = self.modifiers();
+                self.release_device(dev, mods, out);
+            }
         }
 
         pub fn poll(&mut self, focused: bool) -> Vec<KmEvent> {
             self.check_inotify();
-            if self.rescan_needed {
-                self.scan_devices();
-            }
             let mut out = Vec::new();
+            let due = self.rescan_at.take_if(|at| *at <= Instant::now());
+            if self.rescan_needed || due.is_some() {
+                self.scan_devices(&mut out);
+            }
 
             if !focused && self.was_focused {
                 self.release_all(&mut out);
@@ -944,14 +1181,7 @@ mod linux {
             }
 
             for path in disconnected {
-                if let Some(dev) = self.devices.remove(&path) {
-                    if self.debug {
-                        let name = &dev.name;
-                        log::info!("evdev detached {name} ({path:?})");
-                    }
-                    let mods = self.modifiers();
-                    self.release_device(dev, mods, &mut out);
-                }
+                self.close(&path, &mut out);
             }
 
             if focused {
@@ -978,6 +1208,22 @@ mod linux {
             out: &mut Vec<KmEvent>,
             motion: &mut MotionAccum,
         ) {
+            if let Some(dev) = self.devices.get_mut(path)
+                && let Some(pad) = &mut dev.pad
+            {
+                let changes = match ev.type_ {
+                    // Presses follow their first report: a repeat is no news.
+                    EV_KEY if ev.value != 2 => pad.key(ev.code, ev.value != 0),
+                    EV_ABS => pad.axis(ev.code, ev.value),
+                    EV_SYN if ev.code == SYN_DROPPED => catch_up(dev.fd, pad),
+                    _ => Vec::new(),
+                };
+                if self.debug && !changes.is_empty() {
+                    log::info!("gamepad {changes:?}");
+                }
+                out.extend(changes.into_iter().map(KmEvent::Pad));
+                return;
+            }
             match ev.type_ {
                 EV_REL => {
                     let hi_res = self.devices.get(path).is_some_and(|d| d.caps.hi_res_wheel);
@@ -1094,6 +1340,9 @@ mod linux {
                 released_buttons.extend(std::mem::take(&mut dev.held_buttons));
                 dev.touching = false;
                 dev.last_abs = [None, None];
+                if let Some(pad) = &mut dev.pad {
+                    out.extend(pad.release().into_iter().map(KmEvent::Pad));
+                }
             }
             if let Some(xkb) = &mut self.xkb {
                 xkb.reset();
@@ -1120,7 +1369,10 @@ mod linux {
             }
         }
 
-        fn release_device(&mut self, dev: OpenDevice, mods: Modifiers, out: &mut Vec<KmEvent>) {
+        fn release_device(&mut self, mut dev: OpenDevice, mods: Modifiers, out: &mut Vec<KmEvent>) {
+            if let Some(pad) = &mut dev.pad {
+                out.extend(pad.release().into_iter().map(KmEvent::Pad));
+            }
             for code in &dev.held_buttons {
                 if let Some(button) = map_mouse_button(*code) {
                     out.push(KmEvent::MouseButton {
@@ -1158,36 +1410,65 @@ mod linux {
         })
     }
 
-    /// Touchpad axis units to mouse-like pixel counts (`EVIOCGABS`).
-    fn abs_step(fd: c_int, axis: u16) -> f32 {
-        #[repr(C)]
-        struct InputAbsInfo {
-            value: i32,
-            minimum: i32,
-            maximum: i32,
-            fuzz: i32,
-            flat: i32,
-            resolution: i32,
+    /// Asks for a pad's state after Linux dropped some of its reports, as
+    /// when a long frame left them unread: a missed let-go would leave a
+    /// button held.
+    fn catch_up(fd: c_int, pad: &mut Pad) -> Vec<PadChange> {
+        const KEY_BYTES: usize = 96;
+        let mut down = [0u8; KEY_BYTES];
+        // `_IOR('E', 0x18, char[96])`
+        let req = (0x8000_4518u32 | (KEY_BYTES as u32) << 16) as libc::Ioctl;
+        // SAFETY: `EVIOCGKEY` writes at most `KEY_BYTES` bytes, the length in
+        // `req`, into `down` on an open `evdev` descriptor.
+        let read = unsafe { libc::ioctl(fd, req, down.as_mut_ptr()) } >= 0;
+        let (keys, axes) = pad.codes();
+        let mut out = Vec::new();
+        for code in keys.into_iter().filter(|_| read) {
+            let pressed = down[usize::from(code / 8)] >> (code % 8) & 1 == 1;
+            out.extend(pad.key(code, pressed));
         }
+        for axis in axes {
+            if let Some(info) = abs_info(fd, axis) {
+                out.extend(pad.axis(axis, info.value));
+            }
+        }
+        out
+    }
+
+    /// The pads Steam has made an Xbox copy of just now.
+    fn steam_copies() -> SteamCopies {
+        std::env::var_os("SteamVirtualGamepadInfo")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map_or_else(SteamCopies::default, |text| SteamCopies::parse(&text))
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct InputAbsInfo {
+        value: i32,
+        minimum: i32,
+        maximum: i32,
+        fuzz: i32,
+        flat: i32,
+        resolution: i32,
+    }
+
+    fn abs_info(fd: c_int, axis: u16) -> Option<InputAbsInfo> {
         // `_IOR('E', 0x40 + axis, struct input_absinfo)` = 0x80184540 + axis
         let req = (0x8018_4540u32 + u32::from(axis)) as libc::Ioctl;
-        let mut info = InputAbsInfo {
-            value: 0,
-            minimum: 0,
-            maximum: 0,
-            fuzz: 0,
-            flat: 0,
-            resolution: 0,
-        };
+        let mut info = InputAbsInfo::default();
         // SAFETY: `EVIOCGABS` writes at most `sizeof(InputAbsInfo)` bytes into
         // `info` on an open `evdev` descriptor.
         let rc = unsafe { libc::ioctl(fd, req, &mut info) };
-        let span = (info.maximum - info.minimum).max(1) as f32;
-        if rc == 0 && span > 10.0 {
-            800.0 / span
-        } else {
-            0.25
-        }
+        (rc == 0).then_some(info)
+    }
+
+    /// Touchpad axis units to mouse-like pixel counts.
+    fn abs_step(fd: c_int, axis: u16) -> f32 {
+        abs_info(fd, axis)
+            .map(|info| (info.maximum - info.minimum) as f32)
+            .filter(|&span| span > 10.0)
+            .map_or(0.25, |span| 800.0 / span)
     }
 
     #[cfg(test)]
@@ -1226,27 +1507,17 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
 pub use linux::EvdevReader;
 
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-pub struct EvdevReader;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use {
+    crate::linux::EvdevReader,
+    linux::{EvdevReader as Devices, XkbTranslator},
+};
 
-#[cfg(not(target_os = "linux"))]
-impl EvdevReader {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn status(&self) -> DeviceStatus {
-        DeviceStatus::default()
-    }
-
-    pub fn poll(&mut self, _focused: bool) -> Vec<KmEvent> {
-        Vec::new()
-    }
-}
+#[cfg(windows)]
+pub use crate::pc::input::Reader as EvdevReader;
 
 #[cfg(test)]
 mod tests {

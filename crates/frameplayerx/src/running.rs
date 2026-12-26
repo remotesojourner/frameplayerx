@@ -3,7 +3,7 @@
 //! soon as another creates a session, so a copy looks here before it touches
 //! SteamVR.
 //!
-//! The open copy holds a lock on a file. One started meanwhile writes to the
+//! The open copy holds a lock on a file. One started meanwhile writes to a
 //! file, and the open one empties it to answer that it stays.
 
 use std::fs::{File, TryLockError};
@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// How long the open copy may take to answer, or to close if it is doing
 /// that, before it counts as frozen.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// The file the open copy locks.
+const LOCK: &str = "running.lock";
+/// The file one started meanwhile writes to: the same, but Windows lets
+/// nobody else write to a locked file.
+const ASKS: &str = if cfg!(windows) { "running.asked" } else { LOCK };
 /// How often the open copy looks whether another was started.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
@@ -26,7 +31,8 @@ pub enum Start {
 
 /// Held by the open copy until it has saved.
 pub struct Running {
-    lock: Option<File>,
+    /// The locked file, and the one other copies write to.
+    files: Option<(File, File)>,
     look_at: Instant,
     /// Why this copy runs without knowing that it is the only one, for the
     /// log.
@@ -34,9 +40,9 @@ pub struct Running {
 }
 
 impl Running {
-    fn new(lock: Option<File>, warning: Option<String>) -> Running {
+    fn new(files: Option<(File, File)>, warning: Option<String>) -> Running {
         Running {
-            lock,
+            files,
             look_at: Instant::now(),
             warning,
         }
@@ -45,14 +51,14 @@ impl Running {
     /// Whether another copy was started since the last call. It has its
     /// answer then, and quits.
     pub fn another_started(&mut self) -> bool {
-        let Some(lock) = &self.lock else {
+        let Some((_, asks)) = &self.files else {
             return false;
         };
         if Instant::now() < self.look_at {
             return false;
         }
         self.look_at = Instant::now() + LOOK_EVERY;
-        lock.metadata().is_ok_and(|m| m.len() > 0) && lock.set_len(0).is_ok()
+        asks.metadata().is_ok_and(|m| m.len() > 0) && asks.set_len(0).is_ok()
     }
 }
 
@@ -65,25 +71,26 @@ pub fn start(dir: &Path) -> Start {
 
 fn start_within(dir: &Path, limit: Duration) -> Start {
     let without_lock = |why: String| Start::Run(Running::new(None, Some(why)));
-    let file = std::fs::create_dir_all(dir).and_then(|()| {
+    let open = |name| {
         File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(dir.join("running.lock"))
-    });
-    let mut file = match file {
-        Ok(file) => file,
+            .open(dir.join(name))
+    };
+    let files = std::fs::create_dir_all(dir).and_then(|()| Ok((open(LOCK)?, open(ASKS)?)));
+    let (lock, mut asks) = match files {
+        Ok(files) => files,
         Err(e) => return without_lock(format!("cannot tell whether another copy is open: {e}")),
     };
     let since = Instant::now();
     let mut asked = false;
     loop {
-        match file.try_lock() {
+        match lock.try_lock() {
             Ok(()) => {
                 // Left by a copy that asked one that was closing.
-                let _ = file.set_len(0);
-                return Start::Run(Running::new(Some(file), None));
+                let _ = asks.set_len(0);
+                return Start::Run(Running::new(Some((lock, asks)), None));
             }
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(e)) => {
@@ -91,8 +98,8 @@ fn start_within(dir: &Path, limit: Duration) -> Start {
             }
         }
         if !asked {
-            asked = file.write_all(b"?").is_ok();
-        } else if file.metadata().is_ok_and(|m| m.len() == 0) {
+            asked = asks.write_all(b"?").is_ok();
+        } else if asks.metadata().is_ok_and(|m| m.len() == 0) {
             return Start::AlreadyOpen;
         }
         if since.elapsed() >= limit {

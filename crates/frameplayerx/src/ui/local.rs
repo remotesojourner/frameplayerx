@@ -1,11 +1,11 @@
 //! What the headset holds: On this device, its folders and drives to
-//! browse, and libraries, folders on it or a card whose videos are scanned
-//! (probed, so every filter and order works).
+//! browse, and libraries, folders on it or a card, and shares, whose videos
+//! are scanned (probed, so every filter and order works).
 
 use super::page;
 use super::theme::{self, Weight};
 use super::widgets::{self, Kind, ListArea, Tip};
-use super::{Action, Browse, LibraryGrid, View, icons};
+use super::{Action, Browse, LibraryGrid, ServerKey, View, icons};
 use egui::{Align, Layout, RichText};
 use fp_library::Sort;
 
@@ -48,6 +48,10 @@ pub struct LibraryView {
     pub grid: LibraryGrid,
     /// The folder being browsed in the folders tab.
     pub folder: Option<Browse>,
+    /// Why the last scan of a share failed.
+    pub error: Option<String>,
+    /// The key its SFTP server shows in place of the trusted one.
+    pub new_key: Option<ServerKey>,
 }
 
 impl LibraryView {
@@ -56,6 +60,8 @@ impl LibraryView {
             folders: false,
             grid: LibraryGrid::of(source),
             folder: None,
+            error: None,
+            new_key: None,
         }
     }
 }
@@ -69,16 +75,24 @@ pub fn library_page(
     trail: &[String],
     l: &mut LibraryView,
 ) -> Option<page::Go> {
-    let Some(fp_sources::SourceConfig::Library(cfg)) = v.services.source_config(source).cloned()
-    else {
+    let Some(cfg) = v.services.source_config(source).filter(|c| c.is_library()) else {
         return Some(page::Go::To(0));
     };
-    let present = crate::libraries::present(&cfg);
-    let card = cfg
-        .card
-        .as_ref()
+    // The headset's or a card's folder; none for a share.
+    let folder = match cfg {
+        fp_sources::SourceConfig::Library(l) => Some(l),
+        _ => None,
+    };
+    let present = folder.is_none_or(crate::libraries::present);
+    let card = folder
+        .and_then(|l| l.card.as_ref())
         .map_or("", |c| c.label.as_str())
         .to_string();
+    let address = match folder {
+        Some(l) => crate::libraries::display_location(&l.root()),
+        None => cfg.address(),
+    };
+    let share = folder.is_none();
     let scanning = v.state.scans.get(source).cloned();
     if l.folders
         && let Some(b) = l.folder.as_mut()
@@ -88,7 +102,7 @@ pub fn library_page(
     let subtitle = match &scanning {
         Some(s) => s.clone(),
         None if !present => tr!("local-not-inserted", card = card.as_str()),
-        None => crate::libraries::display_location(&cfg.root()),
+        None => address,
     };
     let back = page::trail_header(ui, trail, Some(&subtitle), |ui| {
         if widgets::button_sized(
@@ -137,6 +151,14 @@ pub fn library_page(
         }
     });
     ui.add_space(8.0);
+    if let Some(key) = &l.new_key {
+        super::folders::new_key_card(ui, v, source, key);
+        ui.add_space(8.0);
+    } else if l.error.is_some() {
+        page::status(ui, false, l.error.as_deref());
+        ui.add_space(8.0);
+    }
+    let failed = l.error.is_some();
     super::library::grid_page(
         ui,
         v,
@@ -157,6 +179,10 @@ pub fn library_page(
                     tr!("local-not-inserted-title"),
                     tr!("local-not-inserted-desc"),
                 )
+            } else if failed {
+                return;
+            } else if share {
+                (tr!("local-empty"), tr!("local-empty-share-desc"))
             } else {
                 (tr!("local-empty"), tr!("local-empty-usb-desc"))
             };
@@ -174,8 +200,7 @@ fn roots(ui: &mut egui::Ui, v: &mut View, l: &mut LocalView) {
     } else {
         mounts
             .iter()
-            .filter_map(|m| m.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(fp_core::volume::Volume::name)
             .collect::<Vec<_>>()
             .join(", ")
     };

@@ -587,6 +587,8 @@ fn kinds() -> [(SourceKind, &'static str); 11] {
 
 pub(super) fn address_hint(kind: SourceKind) -> &'static str {
     match kind {
+        SourceKind::Local | SourceKind::Library if cfg!(windows) => r"D:\Movies",
+        SourceKind::Local | SourceKind::Library if fp_core::on_a_pc() => "/home/you/Videos/Movies",
         SourceKind::Local | SourceKind::Library => "/home/steamos/Videos/Movies",
         SourceKind::MediaBrowser => "http://192.168.1.10:8096",
         SourceKind::Plex => "http://192.168.1.10:32400",
@@ -788,6 +790,15 @@ pub(super) fn folders_library_row(r: &mut widgets::Rows, f: &mut SourceForm) {
     );
 }
 
+/// The switch that makes a share a library too.
+fn share_library_row(r: &mut widgets::Rows, f: &mut SourceForm) {
+    r.switch(
+        kind_label(SourceKind::Library),
+        Some(tr!("source-share-library-desc")),
+        &mut f.library,
+    );
+}
+
 fn play_all_limit_row(rows: &mut widgets::Rows<'_>, form: &mut SourceForm) {
     rows.row(
         tr!("source-play-all-limit"),
@@ -817,7 +828,6 @@ fn library_form(
     actions: &mut Vec<Action>,
 ) -> Option<SourceConfig> {
     let mut save = None;
-    let editing = f.editing.is_some();
     widgets::rows(ui, |r| {
         r.row(
             tr!("source-name"),
@@ -869,35 +879,46 @@ fn library_form(
             }
         }
     });
-    if let Some(SourceConfig::Library(l)) = f.editing.as_ref().filter(|_| editing) {
-        ui.add_space(20.0);
-        widgets::section_label(ui, tr!("source-videos"));
-        ui.add_space(4.0);
-        widgets::rows(ui, |r| {
-            r.row(
-                tr!("source-rebuild-thumbnails"),
-                Some(tr!("source-rebuild-thumbnails-desc")),
-                |ui| {
-                    if widgets::button_sized(ui, None, tr!("source-rebuild"), Kind::Secondary, 44.0)
-                        .clicked()
-                    {
-                        actions.push(Action::Rescan {
-                            source: l.id.clone(),
-                            force: true,
-                        });
-                    }
-                },
-            );
-            r.row(tr!("source-retry-unreadable"), None, |ui| {
-                if widgets::button_sized(ui, None, tr!("source-retry"), Kind::Secondary, 44.0)
-                    .clicked()
-                {
-                    actions.push(Action::RetryFailed(l.id.clone()));
-                }
-            });
-        });
+    if let Some(l) = &f.editing {
+        videos_rows(ui, l.id(), actions);
+    } else {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(tr!("source-library-network"))
+                .font(theme::font(Weight::Regular, 15.0))
+                .color(theme::TEXT_3),
+        );
     }
     save
+}
+
+/// The upkeep of library `id`'s videos.
+fn videos_rows(ui: &mut egui::Ui, id: &str, actions: &mut Vec<Action>) {
+    ui.add_space(20.0);
+    widgets::section_label(ui, tr!("source-videos"));
+    ui.add_space(4.0);
+    widgets::rows(ui, |r| {
+        r.row(
+            tr!("source-rebuild-thumbnails"),
+            Some(tr!("source-rebuild-thumbnails-desc")),
+            |ui| {
+                if widgets::button_sized(ui, None, tr!("source-rebuild"), Kind::Secondary, 44.0)
+                    .clicked()
+                {
+                    actions.push(Action::Rescan {
+                        source: id.to_string(),
+                        force: true,
+                    });
+                }
+            },
+        );
+        r.row(tr!("source-retry-unreadable"), None, |ui| {
+            if widgets::button_sized(ui, None, tr!("source-retry"), Kind::Secondary, 44.0).clicked()
+            {
+                actions.push(Action::RetryFailed(id.to_string()));
+            }
+        });
+    });
 }
 
 /// The name and description address of an existing discovered server.
@@ -1027,6 +1048,7 @@ fn server_form(
     let sftp = f.kind == SourceKind::Sftp;
     let nfs = f.kind == SourceKind::Nfs;
     let is_mb = f.kind == SourceKind::MediaBrowser;
+    let share = smb || sftp || nfs || matches!(f.kind, SourceKind::WebDav | SourceKind::Http);
     if is_mb && f.use_quick_connect {
         poll_quick_connect(ui, f, actions);
     }
@@ -1072,6 +1094,7 @@ fn server_form(
             r.row(tr!("source-nfs-gid"), None, |ui| {
                 text_field(ui, &mut f.nfs_gid, &default_id(false), false);
             });
+            share_library_row(r, f);
             parallel_downloads_row(r, f);
         } else if !local {
             if is_mb && f.use_quick_connect {
@@ -1098,6 +1121,9 @@ fn server_form(
                     Some(tr!("source-self-signed-desc")),
                     &mut f.insecure_tls,
                 );
+            }
+            if share {
+                share_library_row(r, f);
             }
             parallel_downloads_row(r, f);
             if is_mb {
@@ -1136,6 +1162,9 @@ fn server_form(
                 .font(theme::font(Weight::Regular, 15.0))
                 .color(theme::TEXT_3),
         );
+    }
+    if let Some(old) = editing.filter(|c| c.is_library()) {
+        videos_rows(ui, old.id(), actions);
     }
     save
 }
@@ -1396,6 +1425,7 @@ pub fn edit_form(cfg: &SourceConfig) -> SourceForm {
         kind: cfg.kind(),
         name: cfg.name().to_string(),
         use_quick_connect: false,
+        library: cfg.share_library().unwrap_or_default(),
         ..SourceForm::default()
     };
     let mut creds = |c: &Option<Credentials>| {
@@ -1519,13 +1549,24 @@ fn key_rows(r: &mut widgets::Rows, f: &mut SourceForm) {
     r.row(
         tr!("source-key-file"),
         Some(tr!("source-key-file-desc")),
-        |ui| text_field(ui, key_file, "/home/steamos/.ssh/id_ed25519", false),
+        |ui| {
+            let hint = if cfg!(windows) {
+                r"C:\Users\You\.ssh\id_ed25519"
+            } else if fp_core::on_a_pc() {
+                "/home/you/.ssh/id_ed25519"
+            } else {
+                "/home/steamos/.ssh/id_ed25519"
+            };
+            text_field(ui, key_file, hint, false);
+        },
     );
     if !found.is_empty() {
         r.content(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                let home = std::env::var("HOME").unwrap_or_default();
+                let home = fp_core::dirs::home()
+                    .map(|h| h.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 for path in found.iter() {
                     let picked = *key_file == *path;
                     let label = match path.strip_prefix(&home) {
@@ -1633,6 +1674,7 @@ pub fn build_config(f: &SourceForm, id: String) -> Result<SourceConfig, String> 
                 credentials,
                 insecure_tls: f.insecure_tls,
                 parallel_downloads: f.parallel_downloads,
+                library: f.library,
             };
             if f.kind == SourceKind::Http {
                 SourceConfig::Http(c)
@@ -1693,6 +1735,7 @@ pub fn build_config(f: &SourceForm, id: String) -> Result<SourceConfig, String> 
                 path,
                 credentials,
                 parallel_downloads: f.parallel_downloads,
+                library: f.library,
             })
         }
         SourceKind::Sftp => {
@@ -1732,6 +1775,7 @@ pub fn build_config(f: &SourceForm, id: String) -> Result<SourceConfig, String> 
                 key_file,
                 host_key: None,
                 parallel_downloads: f.parallel_downloads,
+                library: f.library,
             })
         }
         SourceKind::Nfs => {
@@ -1767,6 +1811,7 @@ pub fn build_config(f: &SourceForm, id: String) -> Result<SourceConfig, String> 
                 uid: id_field(&f.nfs_uid)?,
                 gid: id_field(&f.nfs_gid)?,
                 parallel_downloads: f.parallel_downloads,
+                library: f.library,
             })
         }
         SourceKind::MediaBrowser => {
@@ -2191,6 +2236,7 @@ mod tests {
                 path: "vr".into(),
                 credentials: creds.clone(),
                 parallel_downloads: false,
+                library: true,
             }),
             SourceConfig::WebDav(HttpConfig {
                 id: "w".into(),
@@ -2199,6 +2245,7 @@ mod tests {
                 credentials: creds.clone(),
                 insecure_tls: true,
                 parallel_downloads: false,
+                library: true,
             }),
             SourceConfig::DeoVr(FeedConfig {
                 id: "d".into(),

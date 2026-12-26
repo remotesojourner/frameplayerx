@@ -469,6 +469,12 @@ pub enum Action {
     ReconnectDevices,
     /// Unpairs every phone from the web remote.
     RegenerateToken,
+    /// Whether the new device that wants to cast may.
+    AnswerCast(fp_remote::CastAnswer),
+    /// Every device that casts has to be allowed again.
+    ForgetCastDevices,
+    /// Whether casting apps can find the headset easily, for a while.
+    MakeDiscoverable(bool),
     /// Pairing again after wrong codes stopped it.
     NewPairingCode,
     CheckUpdates,
@@ -822,6 +828,8 @@ pub struct LibraryGrid {
     pub format_filter: FormatFilter,
     pub stereo_only: bool,
     pub page_size: usize,
+    /// The part of the results that is loaded, `page_size` long.
+    pub window: page::Window,
     /// Results; `None` when they must be re-queried.
     pub results: Option<Vec<fp_library::MediaRecord>>,
     pub total: usize,
@@ -837,6 +845,7 @@ impl LibraryGrid {
             format_filter: FormatFilter::All,
             stereo_only: false,
             page_size: 48,
+            window: Default::default(),
             results: None,
             total: 0,
         }
@@ -880,6 +889,7 @@ impl LibraryGrid {
                 fp_library::Sort::Relevance
             },
             limit: Some(self.page_size),
+            offset: self.window.first,
             ..self.base.clone()
         }
     }
@@ -925,6 +935,8 @@ pub struct SourceForm {
     pub parallel_downloads: bool,
     /// A media server's page has a Folders library.
     pub folders_library: bool,
+    /// A share is scanned and shown as a library.
+    pub library: bool,
     /// The user and group IDs an NFS source sends; blank for this device's.
     pub nfs_uid: String,
     pub nfs_gid: String,
@@ -977,6 +989,7 @@ impl Default for SourceForm {
             insecure_tls: false,
             parallel_downloads: true,
             folders_library: false,
+            library: false,
             nfs_uid: String::new(),
             nfs_gid: String::new(),
             limit_play_all: true,
@@ -1056,10 +1069,10 @@ pub struct UiState {
     pub remap_open: Option<RemapSlot>,
     /// Settings > Controller shows what the buttons do with the grip held.
     pub remap_grip: bool,
-    /// The Settings › Bluetooth and USB action waiting for a key or mouse
-    /// button.
+    /// The Settings › Bluetooth and USB action waiting for a key, mouse
+    /// button or gamepad button.
     pub km_listening: Option<crate::km_bindings::KeyAction>,
-    /// Connected keyboards and mice as last polled.
+    /// Connected keyboards, mice and gamepads as last polled.
     pub km_status: crate::evdev::DeviceStatus,
     /// The subtitle languages are listed in Settings › Sound and subtitles.
     pub languages_open: bool,
@@ -1124,7 +1137,6 @@ pub struct UiState {
     pub new_device_kind: usize,
     /// Libraries being scanned, with how far each got.
     pub scans: std::collections::BTreeMap<String, String>,
-    pub worker_status: Option<String>,
     pub update: UpdateStatus,
     pub adjust_open: bool,
     pub adjust_tab: usize,
@@ -1170,6 +1182,8 @@ pub struct UiState {
     )>,
     pub open_error: Option<String>,
     pub opening: Option<String>,
+    /// It is a cast video, which the app that casts it is slow to send.
+    pub cast_waits: bool,
     /// Free decoder was pressed and Steam's browser helpers are being ended.
     pub freeing_decoder: bool,
     /// A jump over a damaged stretch of video has held the picture long
@@ -1178,6 +1192,8 @@ pub struct UiState {
     /// What the server's intro, recap and credits markers offer now, and
     /// the episode Up next would play.
     pub skip: Option<(crate::skips::Offer, Option<player::NextUp>)>,
+    /// A device that wants to cast for the first time.
+    pub cast_ask: Option<player::CastAsk>,
     pub toast: Option<(String, std::time::Instant)>,
     /// Where on the seek bar a drag, or the held thumbstick, is.
     pub scrub: Option<f64>,
@@ -1263,7 +1279,6 @@ impl Default for UiState {
             new_device: String::new(),
             new_device_kind: 0,
             scans: Default::default(),
-            worker_status: None,
             update: UpdateStatus::Unknown,
             adjust_open: false,
             adjust_tab: 0,
@@ -1285,9 +1300,11 @@ impl Default for UiState {
             download_counts: None,
             open_error: None,
             opening: None,
+            cast_waits: false,
             freeing_decoder: false,
             skipping_damaged: false,
             skip: None,
+            cast_ask: None,
             toast: None,
             scrub: None,
             unmute_volume: None,
@@ -1299,6 +1316,15 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// What is said while the video `title` opens.
+    pub fn opening_text(&self, title: &str) -> String {
+        if self.cast_waits {
+            tr!("cast-waiting", title = title)
+        } else {
+            tr!("library-opening", title = title)
+        }
+    }
+
     /// Tab `s` pressed: back where it was left, or to its top when it is
     /// the tab showing. What was being done rather than where (choosing a
     /// playlist, typing a PIN) closes either way.
@@ -1372,6 +1398,14 @@ impl UiState {
 
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), std::time::Instant::now()));
+    }
+
+    /// What the last toast says, until it has been up for 6 seconds.
+    pub fn current_toast(&self) -> Option<&str> {
+        self.toast
+            .as_ref()
+            .filter(|(_, t)| t.elapsed().as_secs_f32() < 6.0)
+            .map(|(s, _)| s.as_str())
     }
 
     /// A toast with more to read: it stays 5 seconds longer.
@@ -1449,6 +1483,18 @@ impl UiState {
             .filter(|h| h.source == source)
             .map(|h| &mut h.view);
         opened.into_iter().chain(home)
+    }
+
+    /// The library page of `source`, if that is what is open.
+    pub fn library_page(&mut self, source: &str) -> Option<&mut local::LibraryView> {
+        match self.source.as_mut()? {
+            SourceView {
+                source: s,
+                page: SourcePage::Library(l),
+                ..
+            } if s == source => Some(l),
+            _ => None,
+        }
     }
 
     /// The scene feed page of `source`, if that is what is open.

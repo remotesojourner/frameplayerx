@@ -643,6 +643,8 @@ EOF
 fi
 
 cargo build -p frameplayerx
+# As the headset shows it, not the PC version.
+export FRAMEPLAYERX_HEADSET=1
 HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
   XDG_CACHE_HOME="$home/.cache" \
   "${CARGO_TARGET_DIR:-target}/debug/frameplayerx" --preview "$out" --script "$script" --size 1400

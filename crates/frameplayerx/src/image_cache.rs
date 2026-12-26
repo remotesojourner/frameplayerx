@@ -525,6 +525,7 @@ mod tests {
                     credentials: None,
                     insecure_tls: false,
                     parallel_downloads: false,
+                    library: false,
                 })])
                 .is_empty()
         );
@@ -556,6 +557,7 @@ mod tests {
                     credentials: None,
                     insecure_tls: false,
                     parallel_downloads: false,
+                    library: false,
                 })])
                 .is_empty()
         );

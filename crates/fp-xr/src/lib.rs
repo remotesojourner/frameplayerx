@@ -14,6 +14,12 @@ pub mod input;
 pub mod session;
 
 pub use context::XrContext;
+#[cfg(target_arch = "x86_64")]
+pub use context::start_steamvr;
+#[cfg(windows)]
+pub use context::steamvr_programs;
+#[cfg(all(target_arch = "x86_64", not(windows)))]
+pub use context::{start_steam, start_steamvr_with, steamvr_is_current};
 pub use input::{BoundProfile, Hand, InputState};
 pub use session::{FrameCtx, QuadSubmit, SessionEvent, XrSession};
 

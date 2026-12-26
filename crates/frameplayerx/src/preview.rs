@@ -13,13 +13,16 @@
 //! | `recenter` | recenter on where the head faces |
 //! | `gaze YAW PITCH` / `gaze off` | where the eyes look, in degrees from where the head faces (simulated eye tracking) |
 //! | `hands-free on/off` | set Settings › Controls › Hands-free navigation |
+//! | `point-with-head on/off` | set Settings › Bluetooth and USB › Point with your head |
 //! | `key SPEC` | press and release a keyboard shortcut or character (`space`, `shift+left`, `k`) |
 //! | `mouse-move DX DY` | move the virtual mouse pointer by DX, DY counts |
 //! | `mouse-click [left\|right\|middle\|back\|forward]` | press and release a mouse button |
 //! | `wheel DY [DX]` | turn the mouse scroll wheel |
 //! | `keyboard LANGUAGE [TYPED [CHOICE ...]]` | show the on-screen keyboard of a language (`de`, `zh-TW`), as if TYPED were being composed and the CHOICEs offered for it |
 //! | `km-devices [NAMES]` | list connected keyboard/mouse names in Settings › Controls |
-//! | `look-at PANEL X Y` | turn the head to a panel's fractional X, Y: with hands-free navigation, its dot goes there |
+//! | `gamepad xbox/playstation/off` | a gamepad is connected, its buttons named so |
+//! | `pad BUTTON [FRAMES]` | press a gamepad button or push a stick (`south`, `right_trigger`, `left_stick_up`), hold it for FRAMES and let go |
+//! | `look-at PANEL X Y` | turn the head to a panel's fractional X, Y: when the head points, its dot goes there |
 //! | `foveation off/low/high` | set Settings › General › Display › Foveated rendering |
 //! | `anti-shimmer on/off` | set Settings › General › Display › Anti-shimmer |
 //! | `environment classic/luxe/den/park/dark` | set the global flat-video background |
@@ -53,6 +56,7 @@
 //! | `filters` | open the Filters drawer of the source page shown (a Jellyfin grid, a feed) |
 //! | `chroma` | turn chroma key on for the open video |
 //! | `bookmark` | press Bookmark, as on the control bar |
+//! | `cast-ask TITLE` | ask whether a new device may cast (with Casting to this headset on) |
 //! | `panel PANEL NAME` | save a panel's image flat, pixel for pixel, as OUT_DIR/NAME.png |
 //! | `camera W H [HFOV] [SHIFT_Y] [SSAA]` | set showcase camera size, horizontal FOV (deg), vertical lens shift and supersampling |
 //! | `head-offset X Y Z` | offset the camera from `(0, 1.6, 0)` in metres |
@@ -951,12 +955,18 @@ impl Sim {
                 let roll = num(3).unwrap_or(0.0).to_radians();
                 self.head = dir_quat(num(1)?, num(2)?) * Quat::from_rotation_z(roll);
             }
-            Some("hands-free") => {
-                self.app.settings.hands_free = match parts.get(1).copied() {
+            Some(way @ ("hands-free" | "point-with-head")) => {
+                let on = match parts.get(1).copied() {
                     Some("on") => true,
                     Some("off") => false,
-                    _ => return Err("hands-free needs on or off".into()),
+                    _ => return Err(format!("{way} needs on or off").into()),
                 };
+                let settings = &mut self.app.settings;
+                if way == "hands-free" {
+                    settings.hands_free = on;
+                } else {
+                    settings.keyboard_mouse.point_with_head = on;
+                }
                 self.run_frames(2)?;
             }
             Some("look-at") => {
@@ -1095,9 +1105,38 @@ impl Sim {
                     .map(ToString::to_string)
                     .collect();
                 // Named devices stand for a keyboard with letter keys.
-                self.app.ui.km_status.keyboard = !self.app.ui.km_status.connected.is_empty();
+                let status = &mut self.app.ui.km_status;
+                status.keyboard = !status.connected.is_empty();
+                status.keys = status.keyboard;
                 self.app.repaint_all();
                 self.run_frames(2)?;
+            }
+            Some("gamepad") => {
+                use crate::gamepad::PadNames;
+                self.app.ui.km_status.gamepad = match parts.get(1) {
+                    Some(&"xbox") => Some(PadNames::Xbox),
+                    Some(&"playstation") => Some(PadNames::PlayStation),
+                    Some(&"off") => None,
+                    _ => return Err("gamepad needs xbox, playstation or off".into()),
+                };
+                self.app.repaint_all();
+                self.run_frames(2)?;
+            }
+            Some("pad") => {
+                use crate::km_bindings::InputBind;
+                let name = parts.get(1).ok_or("pad needs a button")?;
+                let Some(InputBind::Pad { button }) =
+                    InputBind::parse_script(&format!("pad:{name}"))
+                else {
+                    return Err(format!("no gamepad button {name:?}").into());
+                };
+                for (push, held, frames) in
+                    [(1.0, false, num(2).unwrap_or(2.0) as u32), (0.0, true, 3)]
+                {
+                    let change = crate::gamepad::PadChange { button, push, held };
+                    self.app.push_km(crate::evdev::KmEvent::Pad(change));
+                    self.run_frames(frames)?;
+                }
             }
             Some("trigger") => self.hand.trigger = num(1)?,
             Some("status") => println!("status: {}", self.app.status_line()),
@@ -1558,6 +1597,21 @@ impl Sim {
                 self.app.repaint_all();
                 self.run_frames(3)?;
             }
+            // A new device asks to cast: `cast-ask TITLE...`.
+            Some("cast-ask") => {
+                self.app.ui.cast_ask = Some(crate::ui::player::CastAsk {
+                    media: fp_remote::CastMedia {
+                        id: 0,
+                        uri: String::new(),
+                        metadata: String::new(),
+                    },
+                    title: parts[1..].join(" "),
+                    address: "192.168.1.20".into(),
+                    since: Instant::now(),
+                });
+                self.app.repaint_all();
+                self.run_frames(3)?;
+            }
             // The PIN form of a source: `pin-form SOURCE [set] [wrong]
             // [downloads]` (asked for from Downloads).
             Some("pin-form") => {
@@ -1864,8 +1918,7 @@ pub fn run(args: &Args, out: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(out)?;
     let gpu = Arc::new(Gpu::headless()?);
     let renderer = Renderer::new(gpu.clone(), ash::vk::Format::R8G8B8A8_SRGB)?;
-    fp_media::set_hevc_10bit_hardware(renderer.shows_q10c());
-    fp_media::set_shared_frames(renderer.reads_decoder_buffers());
+    crate::allow_hardware(&renderer);
     let size = args.size.unwrap_or(1024);
     let eyes = OffscreenEyes::new(&renderer, size, size)?;
     let mut app = crate::make_app(crate::settings::Settings::load(

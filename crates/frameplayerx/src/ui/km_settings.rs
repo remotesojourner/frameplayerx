@@ -1,6 +1,6 @@
 //! Settings › Controls › Keyboard and mouse: connected device status, mouse
-//! sensitivity and scroll wheel behaviour, and remappable keyboard/mouse
-//! shortcuts.
+//! sensitivity and scroll wheel behaviour, and remappable keyboard, mouse and
+//! gamepad shortcuts.
 
 use super::theme::{self, Weight};
 use super::widgets::{self, Kind};
@@ -35,7 +35,23 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
             .color(status_line.1),
     );
 
+    let gamepad = status.gamepad;
+    let hands_free = v.settings.hands_free;
     let km = &mut v.settings.keyboard_mouse;
+    heading(ui, tr!("settings-km-keys"));
+    widgets::rows(ui, |r| {
+        let desc = if hands_free {
+            tr!("settings-km-head-hands-free")
+        } else {
+            tr!("settings-km-head-desc")
+        };
+        r.row(tr!("settings-km-head"), Some(desc), |ui| {
+            ui.add_enabled_ui(!hands_free, |ui| {
+                widgets::switch(ui, &mut km.point_with_head);
+            });
+        });
+    });
+
     heading(ui, tr!("settings-km-mouse"));
     widgets::rows(ui, |r| {
         r.slider(
@@ -84,6 +100,16 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
         ] {
             r.info(k, d);
         }
+        if gamepad.is_some() {
+            r.info(
+                tr!("settings-pointing-menu"),
+                tr!("settings-pointing-menu-desc"),
+            );
+            r.info(
+                tr!("settings-pointing-slider"),
+                tr!("settings-pointing-slider-desc"),
+            );
+        }
     });
 
     for section in Section::ALL {
@@ -94,7 +120,12 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
                 .filter(|a| a.section() == section)
             {
                 let listening = v.state.km_listening == Some(action);
-                let binds = km.binds(action).to_vec();
+                let pads = gamepad.map_or(&[][..], |_| km.pads(action));
+                let mut binds = [km.binds(action), pads].concat();
+                // One of its defaults can be another action's.
+                binds.retain(|&b| km.action_for(b) == Some(action));
+                let room = km.binds(action).len() < MAX_BINDS_PER_ACTION
+                    || (gamepad.is_some() && pads.len() < MAX_BINDS_PER_ACTION);
                 let mut to_remove = None;
                 let mut toggle_listen = false;
                 r.row_with(
@@ -111,17 +142,23 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
                                 );
                             }
                             for bind in &binds {
-                                let label = format!("{}  {}", bind.label(), icons::X);
+                                let mut name = bind.label(gamepad.unwrap_or_default());
+                                // A gamepad has an A too.
+                                if pads.contains(bind) {
+                                    name = format!("{} {name}", icons::GAME_CONTROLLER);
+                                }
+                                let label = format!("{name}  {}", icons::X);
                                 if widgets::chip(ui, &label, false).clicked() {
                                     to_remove = Some(*bind);
                                 }
                             }
                             if listening {
-                                ui.label(
-                                    RichText::new(tr!("settings-km-press-input"))
-                                        .font(theme::font(Weight::Medium, 15.0))
-                                        .color(theme::ACCENT_HOVER),
-                                );
+                                let prompt = RichText::new(tr!("settings-km-press-input"))
+                                    .font(theme::font(Weight::Medium, 15.0))
+                                    .color(theme::ACCENT_HOVER);
+                                // On a line of its own rather than broken
+                                // after the last chip.
+                                ui.add(egui::Label::new(prompt).extend());
                             }
                         });
                     },
@@ -138,11 +175,11 @@ pub fn keyboard_mouse(ui: &mut egui::Ui, v: &mut View) {
                             {
                                 toggle_listen = true;
                             }
-                        } else if binds.len() < MAX_BINDS_PER_ACTION
+                        } else if room
                             && widgets::button_sized(
                                 ui,
                                 Some(icons::PLUS),
-                                tr!("settings-km-bind"),
+                                tr!("common-add"),
                                 Kind::Secondary,
                                 40.0,
                             )

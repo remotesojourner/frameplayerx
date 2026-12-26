@@ -28,9 +28,11 @@ mod bulk;
 pub mod cache;
 pub mod catalog;
 pub mod config;
+mod converted;
 pub mod dlna;
 pub mod error;
 pub mod feed;
+mod hls;
 pub mod http;
 pub mod httpdir;
 mod json;
@@ -56,7 +58,6 @@ pub mod transcode;
 pub mod urlutil;
 pub mod watch;
 pub mod webdav;
-mod xml;
 
 pub use cache::{CacheOptions, CacheStats};
 pub use catalog::{

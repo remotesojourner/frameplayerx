@@ -202,6 +202,10 @@ pub const AUTOMATIC: &str = "automatic";
 pub struct Settings {
     /// Use the V4L2 hardware decoder when available.
     pub hardware_decoding: bool,
+    /// The graphics chip last picked on a PC with several, by its PCI
+    /// numbers (`1002:150e`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphics_chip: Option<String>,
     /// Do what Free decoder does when it would show, without a press.
     pub free_decoder: bool,
     /// ALSA device ("default" routes to PipeWire on SteamOS), for a play
@@ -280,6 +284,8 @@ pub struct Settings {
     /// Thumbstick seek step in seconds.
     pub seek_step: f64,
     pub remote: RemoteConfig,
+    /// Devices that may cast to the headset.
+    pub cast_devices: Vec<String>,
     /// Haptic devices and scripts. Off, the app shows nothing about them,
     /// loads no scripts and runs no haptics engine.
     pub haptics_enabled: bool,
@@ -330,6 +336,8 @@ pub struct Settings {
     /// Pages of picture tiles (libraries, Watch history, feeds, playlists)
     /// show a row per title, with its whole name, instead.
     pub list_view: bool,
+    /// Long lists sorted by title show a line of letters to skip to.
+    pub show_letters: bool,
     /// Sources locked with a PIN: source id to the PIN's hash (see
     /// [`crate::pin`]). Left out of the file when empty.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -490,6 +498,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             hardware_decoding: true,
+            graphics_chip: None,
             free_decoder: false,
             audio_device: "default".into(),
             audio_output: None,
@@ -523,6 +532,7 @@ impl Default for Settings {
             hands_free_hold_secs: DEFAULT_HANDS_FREE_HOLD_SECS,
             seek_step: 10.0,
             remote: RemoteConfig::default(),
+            cast_devices: Vec::new(),
             haptics_enabled: false,
             haptics: HapticsSettings::default(),
             haptic_devices: Vec::new(),
@@ -551,6 +561,7 @@ impl Default for Settings {
             panel_offsets: PanelOffsets::default(),
             browse_sort: fp_sources::EntrySort::default(),
             list_view: false,
+            show_letters: false,
             source_pins: Default::default(),
             play_all_limits: Default::default(),
             queue_all_off: Default::default(),
@@ -735,6 +746,12 @@ impl Settings {
                 latency_ms,
             },
         }
+    }
+
+    /// The head may point, by either setting. Panels that trail it couldn't
+    /// be pointed at.
+    pub fn head_points(&self) -> bool {
+        self.hands_free || self.keyboard_mouse.point_with_head
     }
 
     /// Loads settings, falling back to defaults (and logging why) when the
@@ -1193,7 +1210,7 @@ mod tests {
         assert_eq!(p.volume, 0.25);
         assert_eq!(p.seek_step, 10.0);
         assert!(!p.haptics_enabled, "haptics stay off until turned on");
-        assert!(!p.hands_free, "and hands-free navigation");
+        assert!(!p.head_points(), "and pointing with the head");
         assert_eq!(p.environment(), BackgroundEnvironment::Aurora);
         // One chosen stays chosen.
         std::fs::write(&path, r#"{"default_view": {"environment": "colour"}}"#).unwrap();

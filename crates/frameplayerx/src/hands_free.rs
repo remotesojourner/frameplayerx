@@ -1,5 +1,7 @@
 //! Hands-free navigation: the head points, and holding the dot on a control
-//! for the hold time presses it, as a trigger pulled there would.
+//! for the hold time presses it, as a trigger pulled there would. A key or a
+//! gamepad button set to click presses it at once, which is all that does with
+//! Settings › Bluetooth and USB › Point with your head.
 
 use crate::world::{Panel, ray_to_plane};
 use egui::{Context, Event, Id, Modifiers, PointerButton, Pos2, Rect};
@@ -25,12 +27,16 @@ const MAX_STEP_SECS: f32 = 0.05;
 /// dot is off what it pressed, so what a press brings up under a still dot
 /// (a page, the control bar) isn't pressed in turn.
 const SPENT_DEG: f32 = 2.0;
+/// How far the head turns to count as pointing about, not resting.
+const MOVED_DEG: f32 = 4.0;
 
 #[derive(Default)]
 pub struct HeadPointer {
     controller_secs: f32,
     /// Where each controller's ray pointed when it last counted as moved.
     controller_dirs: [Option<Vec3>; 2],
+    /// Where the head pointed when it last counted as moved.
+    dir: Option<Vec3>,
     target: Option<Target>,
     spent: Option<Spent>,
     click: Option<Click>,
@@ -186,6 +192,46 @@ impl HeadPointer {
         false
     }
 
+    /// Presses where the dot is (`hit`) without waiting for the hold.
+    pub fn press(
+        &mut self,
+        panels: &mut [&mut Panel],
+        (_, rot): (Vec3, Quat),
+        (panel, point): (usize, Pos2),
+    ) {
+        if self.click.is_some() {
+            return;
+        }
+        let under = panels[panel].ctx.viewport(|vp| vp.hits.click);
+        let rect = under.map_or(Rect::from_center_size(point, egui::Vec2::ZERO), |w| {
+            w.interact_rect
+        });
+        self.target = None;
+        self.spent = Some(Spent::of(panels[panel], rect, rot * Vec3::NEG_Z));
+        self.click = Some(Click::Press(panel, point));
+    }
+
+    /// The head points again without waiting out what pointed before.
+    pub fn take_over(&mut self) {
+        self.controller_secs = 0.0;
+    }
+
+    /// The head has turned some way since this was last true.
+    pub fn moved(&mut self, (_, rot): (Vec3, Quat)) -> bool {
+        let dir = rot * Vec3::NEG_Z;
+        let from = *self.dir.get_or_insert(dir);
+        let moved = from.angle_between(dir) >= MOVED_DEG.to_radians();
+        if moved {
+            self.dir = Some(dir);
+        }
+        moved
+    }
+
+    /// A controller was pressed or moved a moment ago.
+    pub fn controllers_used(&self) -> bool {
+        self.controller_secs > 0.0
+    }
+
     /// The dot is on a control and counting.
     pub fn holding(&self) -> bool {
         self.target.is_some()
@@ -265,7 +311,7 @@ fn flag() -> Id {
     Id::new("hands-free")
 }
 
-/// Hands-free navigation is on, for the widgets that add controls for it.
+/// The head can point, for the widgets that add controls for it.
 pub fn enabled(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(flag())).unwrap_or(false)
 }
@@ -414,6 +460,28 @@ mod tests {
     }
 
     #[test]
+    fn a_press_clicks_at_once_and_the_hold_doesnt_press_again() {
+        let mut f = Frame::new();
+        let mut clicks = 0;
+        let at = (150.0, 200.0);
+        for _ in 0..3 {
+            f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
+        }
+        for wanted in [1, 2] {
+            let hit = (0, Pos2::new(at.0, at.1));
+            f.head.press(&mut [&mut f.p], look(at.0, at.1), hit);
+            for _ in 0..3 {
+                f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
+            }
+            assert_eq!(clicks, wanted);
+        }
+        for _ in 0..40 {
+            f.run(at, |ui| button_at(ui, 100.0, &mut clicks));
+        }
+        assert_eq!(clicks, 2);
+    }
+
+    #[test]
     fn what_a_press_brings_up_under_a_still_dot_isnt_pressed() {
         let mut f = Frame::new();
         let (mut first, mut second) = (0, 0);
@@ -490,6 +558,18 @@ mod tests {
         hands[0].trigger = 0.0;
         assert_eq!(nav.aim(head, &hands, false, 2.0), None);
         assert_eq!(nav.aim(head, &hands, false, 1.1), head);
+        // Or at once, taking over from a mouse.
+        assert_eq!(nav.aim(head, &hands, true, 0.01), None);
+        nav.take_over();
+        assert_eq!(nav.aim(head, &hands, false, 0.01), head);
+    }
+
+    #[test]
+    fn the_head_moves_by_turning_some_way_not_by_trembling() {
+        let mut nav = HeadPointer::default();
+        let turned = |deg: f32| (Vec3::ZERO, Quat::from_rotation_y(deg.to_radians()));
+        let moved = [0.0, 1.0, -1.0, 3.0, 5.0, 6.0, 9.5].map(|deg| nav.moved(turned(deg)));
+        assert_eq!(moved, [false, false, false, false, true, false, true]);
     }
 
     #[test]

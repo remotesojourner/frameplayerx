@@ -105,6 +105,18 @@ pub(crate) fn sample_tp10(
     p.tp10_uv = bands(chroma, height.div_ceil(2));
 }
 
+/// Sets `p` up for a picture of size `picture` at the top left of planes of
+/// size `plane` (`planes_part.wgsl`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn part_of_planes(p: &mut SceneParams, picture: (u32, u32), plane: (u32, u32)) {
+    let picture = Vec2::new(picture.0 as f32, picture.1 as f32);
+    let share = picture / Vec2::new(plane.0 as f32, plane.1 as f32);
+    let last = 1.0 - 0.5 / picture;
+    let last_uv = 1.0 - 0.5 / (picture / 2.0).ceil();
+    p.tp10 = Vec4::new(share.x, share.y, last.x, last.y);
+    p.tp10_uv = last_uv.extend(0.0).extend(0.0);
+}
+
 /// The shader's `hdr` for `p`'s picture: the brightest it gets once `light`
 /// is on it, an HDR scene's measured `peak` (nits) or an SDR video's white,
 /// and the screen's white, both PQ-coded.

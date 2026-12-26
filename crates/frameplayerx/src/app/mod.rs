@@ -2,6 +2,7 @@
 //! turns controller input into UI events and playback commands each frame.
 
 mod actions;
+mod cast;
 mod diagnostics;
 mod downloads;
 mod frame;
@@ -41,6 +42,7 @@ use fp_media::{PlayerState, VideoFrame};
 use fp_render::{QuadDraw, Renderer, VideoParams};
 use fp_xr::Hand;
 use glam::{Mat4, Quat, Vec2, Vec3};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -247,6 +249,8 @@ pub struct App {
     services: Services,
     pub ui: UiState,
     thumbs: ui::thumbs::Thumbs,
+    /// A toast said what the metadata worker is doing (see `poll_worker`).
+    worker_told: bool,
     /// The Up next card's pictures: a panel draws only textures loaded into
     /// its own context.
     skip_thumbs: ui::thumbs::Thumbs,
@@ -293,9 +297,10 @@ pub struct App {
     pasting: Option<(usize, egui::Id)>,
     mouse: crate::mouse::MousePointer,
     km_controls: crate::mouse::KmControls,
-    /// What the panels last heard of Settings › Controls › Hands-free
-    /// navigation.
-    hands_free_ui: bool,
+    km_click: crate::mouse::Click,
+    /// The head can point, as the panels last heard: with hands-free
+    /// navigation, or Point with your head and something to click with.
+    head_ui: bool,
     pub playback: Option<Playback>,
     open_seq: u64,
     reopen_tracks: bool,
@@ -313,9 +318,12 @@ pub struct App {
     /// The video being opened replaces one watched with the controls
     /// hidden, so they stay hidden.
     open_hidden: bool,
+    cast: cast::Cast,
     /// The headset was off last frame ([`FrameInput::headset_off`]).
     headset_off: bool,
     jobs: Jobs<Job>,
+    /// What tells the scan of each share being scanned to give up.
+    share_scans: HashMap<String, Arc<AtomicBool>>,
     folder_play_all: Option<FolderPlayAll>,
     anchor: Option<Mat4>,
     cinema: frame::Cinema,
@@ -375,7 +383,7 @@ pub struct App {
     /// said once it can be read, not behind SteamVR's dashboard.
     already_open: bool,
     /// Removable drives seen at the last check, and when that was.
-    mounts: Vec<std::path::PathBuf>,
+    mounts: Vec<fp_core::volume::Volume>,
     mounts_checked: Instant,
     /// Drives FramePlayerX has tried to mount since they were inserted.
     mount_tried: Vec<String>,
@@ -551,6 +559,7 @@ impl App {
                 ..UiState::default()
             },
             thumbs,
+            worker_told: false,
             skip_thumbs,
             panels,
             seek_preview: None,
@@ -582,7 +591,8 @@ impl App {
             pasting: None,
             mouse: crate::mouse::MousePointer::default(),
             km_controls: crate::mouse::KmControls::default(),
-            hands_free_ui: false,
+            km_click: Default::default(),
+            head_ui: false,
             playback: None,
             open_seq: 0,
             reopen_tracks: false,
@@ -592,8 +602,10 @@ impl App {
             subtitle_search,
             open_started: Instant::now(),
             open_hidden: false,
+            cast: cast::Cast::default(),
             headset_off: false,
             jobs: Jobs::new(),
+            share_scans: HashMap::new(),
             folder_play_all: None,
             anchor: None,
             cinema: frame::Cinema::default(),
@@ -657,7 +669,7 @@ impl App {
         app
     }
 
-    /// Starts reading physical keyboards and mice from `/dev/input/event*`
+    /// Starts reading keyboards, mice and gamepads from `/dev/input/event*`
     /// (called in `run_xr`, left off in unit tests and `--preview` so host
     /// typing never leaks into scripted runs).
     pub fn enable_evdev(&mut self) {
@@ -666,7 +678,8 @@ impl App {
         self.evdev = Some(reader);
     }
 
-    /// Queues a synthetic keyboard or mouse event (for `--preview` and tests).
+    /// Queues a synthetic keyboard, mouse or gamepad event (for `--preview`
+    /// and tests).
     pub fn push_km(&mut self, event: crate::evdev::KmEvent) {
         self.injected_km.push(event);
     }
@@ -782,7 +795,7 @@ impl App {
             return;
         }
         if self.settings.remote != self.saved.remote {
-            self.services.apply_remote(&self.settings.remote);
+            self.services.apply_remote(&self.settings);
         }
         if self.settings.haptics_enabled != self.saved.haptics_enabled
             || self.settings.haptics != self.saved.haptics
@@ -850,68 +863,8 @@ impl App {
     fn remote_events(&mut self) {
         for ev in self.services.remote_events() {
             match ev {
-                fp_remote::RemoteEvent::Command(c) => {
-                    use fp_core::PlayerCommand as C;
-                    let a = match c {
-                        C::Open { location } => Action::Open(OpenRequest {
-                            location,
-                            ..Default::default()
-                        }),
-                        C::Play => {
-                            if let Some(p) = &self.playback {
-                                p.player.play();
-                            }
-                            continue;
-                        }
-                        C::Pause => {
-                            if let Some(p) = &self.playback {
-                                p.player.pause();
-                            }
-                            continue;
-                        }
-                        C::TogglePause => Action::TogglePause,
-                        C::Seek { position } => Action::Seek(position),
-                        C::SeekRelative { delta } => Action::SeekRelative(delta),
-                        C::SetSpeed { speed } => Action::SetSpeed(speed),
-                        C::Stop => Action::ClosePlayback,
-                        C::Recenter => Action::Recenter,
-                        C::SetVolume { volume } => {
-                            self.ui.unmute_volume = None;
-                            Action::SetVolume(volume as f32)
-                        }
-                        C::ToggleMute => {
-                            self.toggle_mute();
-                            continue;
-                        }
-                        C::Previous => Action::StepQueue(-1),
-                        C::Next => Action::StepQueue(1),
-                        C::SelectAudio { stream } => Action::SelectAudio(stream),
-                        C::SelectSubtitles { track } => {
-                            use crate::subtitles::Pick;
-                            Action::SelectSubtitles(match track {
-                                None => Pick::Off,
-                                Some(fp_core::SubtitleTrack::Stream(i)) => Pick::Stream(i),
-                                Some(fp_core::SubtitleTrack::File(i)) => Pick::File(i),
-                            })
-                        }
-                        C::PlayQueued { index } => Action::QueueJump(index),
-                        // Set, not flipped: a tap the phone sends twice
-                        // doesn't undo itself.
-                        C::SetLoopVideo { on } => {
-                            self.settings.loop_video = on;
-                            continue;
-                        }
-                        C::SetAutoplay { on } => {
-                            self.settings.autoplay = on;
-                            continue;
-                        }
-                        C::SetLoopPlaylist { on } => {
-                            self.settings.loop_playlist = on;
-                            continue;
-                        }
-                    };
-                    self.apply(a);
-                }
+                fp_remote::RemoteEvent::Command(c) => self.player_command(c),
+                fp_remote::RemoteEvent::Cast(c) => self.cast_event(c),
                 fp_remote::RemoteEvent::Text(t) => {
                     // Typed on the phone: into whichever panel has a focused field.
                     if let Some(p) = self
@@ -932,6 +885,70 @@ impl App {
                 }
             }
         }
+    }
+
+    /// What a remote asks of whatever plays.
+    fn player_command(&mut self, c: fp_core::PlayerCommand) {
+        use fp_core::PlayerCommand as C;
+        let a = match c {
+            C::Open { location } => Action::Open(OpenRequest {
+                location,
+                ..Default::default()
+            }),
+            C::Play => {
+                if let Some(p) = &self.playback {
+                    p.player.play();
+                }
+                return;
+            }
+            C::Pause => {
+                if let Some(p) = &self.playback {
+                    p.player.pause();
+                }
+                return;
+            }
+            C::TogglePause => Action::TogglePause,
+            C::Seek { position } => Action::Seek(position),
+            C::SeekRelative { delta } => Action::SeekRelative(delta),
+            C::SetSpeed { speed } => Action::SetSpeed(speed),
+            C::Stop => Action::ClosePlayback,
+            C::Recenter => Action::Recenter,
+            C::SetVolume { volume } => {
+                self.ui.unmute_volume = None;
+                Action::SetVolume(volume as f32)
+            }
+            C::ToggleMute => {
+                self.toggle_mute();
+                return;
+            }
+            C::Previous => Action::StepQueue(-1),
+            C::Next => Action::StepQueue(1),
+            C::SelectAudio { stream } => Action::SelectAudio(stream),
+            C::SelectSubtitles { track } => {
+                use crate::subtitles::Pick;
+                Action::SelectSubtitles(match track {
+                    None => Pick::Off,
+                    Some(fp_core::SubtitleTrack::Stream(i)) => Pick::Stream(i),
+                    Some(fp_core::SubtitleTrack::File(i)) => Pick::File(i),
+                })
+            }
+            C::PlayQueued { index } => Action::QueueJump(index),
+            // Set, not flipped: a tap the phone sends twice
+            // doesn't undo itself.
+            C::SetLoopVideo { on } => {
+                self.settings.loop_video = on;
+                return;
+            }
+            C::SetAutoplay { on } => {
+                self.settings.autoplay = on;
+                return;
+            }
+            C::SetLoopPlaylist { on } => {
+                self.settings.loop_playlist = on;
+                return;
+            }
+        };
+        self.apply(a);
     }
 
     /// Publishes playback status to remotes and the haptics engine.

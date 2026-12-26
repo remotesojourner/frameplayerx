@@ -17,6 +17,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+/// Stands for a source where a web address is opened as it is, by what it
+/// holds. The user's own sources take any address for a file of theirs.
+pub const WEB: &str = "device-web";
+
 fn not_inserted() -> &'static str {
     tr!("open-not-inserted")
 }
@@ -28,7 +32,7 @@ enum DeleteRoute {
 }
 
 fn is_local_path(location: &str) -> bool {
-    !location.contains("://") && (location.starts_with('/') || Path::new(location).is_absolute())
+    fp_core::local::is_path(location)
 }
 
 /// Why a delete failed. A server that refuses one has already let the
@@ -183,6 +187,12 @@ impl Opener {
         source_id: Option<&str>,
         location: &str,
     ) -> Result<Arc<dyn ByteSource>, OpenError> {
+        if source_id == Some(WEB) && fp_sources::urlutil::is_http_url(location) {
+            return self
+                .http
+                .open_video(location)
+                .map_err(|e| OpenError::from(&e));
+        }
         if let Some(local) = self.local_copy(location) {
             match self.open_in(None, &local) {
                 Ok(file) => return Ok(file),
@@ -214,9 +224,9 @@ impl Opener {
                 ..e
             });
         }
-        if location.starts_with('/') {
+        if is_local_path(location) {
             let path = Path::new(location);
-            if !path.exists() && location.starts_with(&format!("{REMOVABLE_ROOT}/")) {
+            if volume::not_inserted(location) {
                 return Err(not_inserted().into());
             }
             return FileSource::open(path)
@@ -244,8 +254,7 @@ impl Opener {
         if fp_sources::urlutil::is_http_url(location) {
             return self
                 .http
-                .open(location)
-                .map(|f| Arc::new(f) as Arc<dyn ByteSource>)
+                .open_video(location)
                 .map_err(|e| OpenError::from(&e));
         }
         Err(last.into())
@@ -350,7 +359,7 @@ impl Opener {
                         .ok_or(not_inserted())?
                         .into_owned(),
                 };
-                if !Path::new(&path).exists() && path.starts_with(&format!("{REMOVABLE_ROOT}/")) {
+                if volume::not_inserted(&path) {
                     return Err(not_inserted().into());
                 }
                 fp_sources::LocalSource::delete_path(Path::new(&path)).map_err(|e| delete_error(&e))
@@ -375,7 +384,7 @@ impl Opener {
                 .and_then(|f| read_whole(&*f, limit));
         }
         if let Some(src) = source_id.and_then(|id| self.source(id))
-            && !location.starts_with('/')
+            && !is_local_path(location)
             && !location.starts_with(volume::SCHEME)
         {
             let read = src
@@ -410,7 +419,7 @@ impl Opener {
             let path = volume::resolve(url).ok_or(not_inserted())?;
             return self.fetch(&path, limit);
         }
-        if url.starts_with('/') {
+        if is_local_path(url) {
             return std::fs::read(url).map_err(|e| e.to_string());
         }
         self.http
@@ -447,7 +456,7 @@ impl Default for Opener {
 /// Sources that always exist: the home folder and removable drives.
 pub fn builtin_sources() -> Vec<SourceConfig> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = fp_core::dirs::home() {
         out.push(SourceConfig::Local(fp_sources::LocalConfig {
             id: HOME_SOURCE.into(),
             name: tr!("sources-this-device").into(),
@@ -457,7 +466,7 @@ pub fn builtin_sources() -> Vec<SourceConfig> {
     // Always offered, so a card inserted later shows up without a restart.
     out.push(SourceConfig::Local(fp_sources::LocalConfig {
         id: REMOVABLE_SOURCE.into(),
-        name: "microSD and USB drives".into(),
+        name: tr!("sources-removable").into(),
         root: PathBuf::from(REMOVABLE_ROOT),
     }));
     out
@@ -707,7 +716,7 @@ impl Services {
         crate::offline_plays::start(s.library.clone(), s.opener.clone());
         s.set_haptics(settings);
         s.start_worker(settings);
-        s.apply_remote(&settings.remote);
+        s.apply_remote(settings);
         s
     }
 
@@ -901,13 +910,14 @@ impl Services {
         }
     }
 
-    /// Starts or stops the remote-control servers to match `config`.
-    pub fn apply_remote(&mut self, config: &fp_remote::config::RemoteConfig) {
+    /// Starts or stops the remote-control servers to match the settings.
+    pub fn apply_remote(&mut self, settings: &Settings) {
+        let config = &settings.remote;
         if let Some(r) = self.remote.take() {
             r.stop();
         }
         self.remote_error = None;
-        if !config.deovr_enabled && !config.web_enabled {
+        if !config.deovr_enabled && !config.web_enabled && !config.cast_enabled {
             return;
         }
         let mut cfg = config.clone();
@@ -926,6 +936,11 @@ impl Services {
                     && let Err(e) = hub.start_web()
                 {
                     self.remote_error = Some(tr!("remote-error-web", error = e.to_string()));
+                }
+                if cfg.cast_enabled
+                    && let Err(e) = hub.start_cast(settings.cast_devices.clone())
+                {
+                    self.remote_error = Some(tr!("remote-error-cast", error = e.to_string()));
                 }
                 self.remote = Some(hub);
             }
@@ -1212,6 +1227,7 @@ mod tests {
             credentials: None,
             insecure_tls: false,
             parallel_downloads: false,
+            library: false,
         };
         let opener = Opener::new();
         let old = [SourceConfig::Http(config.clone())];
@@ -1325,6 +1341,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::Http(fp_sources::HttpConfig {
                 id: "http".into(),
@@ -1333,6 +1350,7 @@ mod tests {
                 credentials: None,
                 insecure_tls: false,
                 parallel_downloads: false,
+                library: false,
             }),
             SourceConfig::Dlna(fp_sources::DlnaConfig {
                 id: "dlna".into(),
@@ -1351,6 +1369,7 @@ mod tests {
                 path: String::new(),
                 credentials: None,
                 parallel_downloads: true,
+                library: false,
             }),
             SourceConfig::Sftp(fp_sources::SftpConfig {
                 id: "sftp".into(),
@@ -1363,6 +1382,7 @@ mod tests {
                 key_passphrase: String::new(),
                 host_key: None,
                 parallel_downloads: true,
+                library: false,
             }),
             SourceConfig::HereSphere(fp_sources::FeedConfig {
                 id: "hs".into(),

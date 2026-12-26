@@ -7,6 +7,8 @@ use base64::Engine;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::cmp::Ordering;
 
+pub use fp_core::xml::html_unescape;
+
 /// Characters escaped in one path segment: everything except the RFC 3986
 /// unreserved set. Over-escaping is always safe; under-escaping (`#`, `?`,
 /// `%`, spaces, unicode) breaks requests.
@@ -129,7 +131,7 @@ pub fn last_segment(location: &str) -> String {
     }
     let path = match fp_core::volume::split(location) {
         Some((_, path)) => Some(path),
-        None => location.starts_with('/').then_some(location),
+        None => fp_core::local::is_path(location).then_some(location),
     };
     if let Some(path) = path {
         return path
@@ -325,53 +327,6 @@ pub fn with_http_scheme(address: &str) -> String {
     } else {
         format!("http://{address}")
     }
-}
-
-/// Decodes the HTML entities found in directory listings: the five XML
-/// ones, `&nbsp;` and numeric references.
-pub fn html_unescape(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        // Bytes, as twelve bytes in may fall inside a character.
-        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
-            out.push('&');
-            rest = &rest[1..];
-            continue;
-        };
-        let entity = &rest[1..end];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
-            _ => entity
-                .strip_prefix("#x")
-                .or_else(|| entity.strip_prefix("#X"))
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Case-insensitive comparison that orders embedded numbers by value
@@ -598,18 +553,6 @@ mod tests {
         assert_eq!(webdav_to_http("dav://日本/x"), "http://日本/x");
         assert!(is_http_url("HTTPS://x"));
         assert!(!is_http_url("smb://x"));
-    }
-
-    #[test]
-    fn unescapes_html() {
-        assert_eq!(
-            html_unescape("a &amp; b &lt;c&gt; &#39;d&#x27; &quot;"),
-            "a & b <c> 'd' \""
-        );
-        assert_eq!(html_unescape("AT&T &bogus; &"), "AT&T &bogus; &");
-        // Non-ASCII text right after an entity.
-        assert_eq!(html_unescape("&amp;日本語.mp4"), "&日本語.mp4");
-        assert_eq!(html_unescape("a&日本語;b"), "a&日本語;b");
     }
 
     #[test]

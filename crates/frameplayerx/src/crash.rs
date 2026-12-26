@@ -77,11 +77,19 @@ impl Private {
             leaves(&serde_json::to_value(s).unwrap_or_default(), &mut p.servers);
         }
         leaves(
-            &serde_json::to_value((&settings.haptic_devices, &settings.audio_output))
-                .unwrap_or_default(),
+            &serde_json::to_value((
+                &settings.haptic_devices,
+                &settings.audio_output,
+                &settings.cast_devices,
+            ))
+            .unwrap_or_default(),
             &mut p.local,
         );
-        p.local.extend(std::env::var("HOME"));
+        if let Some(home) = fp_core::dirs::home() {
+            let path = home.to_string_lossy().into_owned();
+            p.local.push(fp_core::local::normal(&path).into_owned());
+            p.local.push(path);
+        }
         p
     }
 }
@@ -218,7 +226,14 @@ impl Diagnostics {
     }
 }
 
+/// The PC's system, for the report.
+#[cfg(windows)]
+pub fn system() -> String {
+    format!("System: {}", crate::win::system::describe())
+}
+
 /// The headset's system, for the report.
+#[cfg(not(windows))]
 pub fn system() -> String {
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let field = |key: &str| {
@@ -271,14 +286,26 @@ fn what_happened(log: &str) -> Option<String> {
     let line = lines
         .iter()
         .rev()
-        .find(|l| l.contains("[FATAL] crashed with signal"))?;
-    let signal: i32 = line.rsplit(' ').next()?.trim().parse().ok()?;
+        .find(|l| l.contains("[FATAL] crashed with "))?;
+    let code = line.rsplit(' ').next()?.trim();
+    if line.contains(" exception ") {
+        let name = match code {
+            "c0000005" => "access violation",
+            "c00000fd" => "stack overflow",
+            "c0000409" => "abort",
+            "c000001d" => "illegal instruction",
+            _ => "fatal exception",
+        };
+        return Some(format!("exception {code} ({name})"));
+    }
+    // Linux's numbers: Windows has exceptions instead.
+    let signal: i32 = code.parse().ok()?;
     let name = match signal {
-        libc::SIGSEGV => "segmentation fault",
-        libc::SIGBUS => "bus error",
-        libc::SIGILL => "illegal instruction",
-        libc::SIGFPE => "arithmetic error",
-        libc::SIGABRT => "abort",
+        11 => "segmentation fault",
+        7 => "bus error",
+        4 => "illegal instruction",
+        8 => "arithmetic error",
+        6 => "abort",
         _ => "fatal signal",
     };
     Some(format!("signal {signal} ({name})"))
@@ -346,6 +373,12 @@ const PRIVATE_ROOTS: &[&str] = &[
     "~/",
 ];
 
+/// `C:\Films\a.mkv`, `C:/Films/a.mkv` or `\\nas\films`.
+fn is_windows_path(word: &str) -> bool {
+    matches!(word.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
+        || word.starts_with(r"\\")
+}
+
 /// The words placeholders are made of: a name inside one of them would be
 /// replaced in the placeholders too.
 const PLACEHOLDER_WORDS: &str = "video server local address file path";
@@ -366,7 +399,7 @@ impl Scrubber {
             let name = name.trim();
             // Short or numberless names would replace ordinary words.
             if name.chars().count() >= 4
-                && name.chars().any(char::is_alphabetic)
+                && (name.chars().any(char::is_alphabetic) || is_ip(name) || is_mac(name))
                 && !PLACEHOLDER_WORDS.contains(name)
             {
                 known.push((name.to_string(), kind));
@@ -445,7 +478,7 @@ impl Scrubber {
             return token.to_string();
         } else if word.contains("://") || is_ip(word) || is_email(word) {
             "address"
-        } else if PRIVATE_ROOTS.iter().any(|r| word.starts_with(r)) {
+        } else if PRIVATE_ROOTS.iter().any(|r| word.starts_with(r)) || is_windows_path(word) {
             "path"
         } else if word
             .rsplit_once('.')
@@ -476,6 +509,14 @@ fn is_ip(word: &str) -> bool {
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+}
+
+/// A network adapter's address.
+fn is_mac(word: &str) -> bool {
+    word.split(':').count() == 6
+        && word
+            .split(':')
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn is_email(word: &str) -> bool {
@@ -666,6 +707,24 @@ mod tests {
         let text =
             Scrubber::new(&private).text("bluez_output.00:11:22:33:44:55 is Alice's Headphones");
         assert!(!text.contains("00:11") && !text.contains("Alice"), "{text}");
+    }
+
+    #[test]
+    fn devices_allowed_to_cast_are_hidden() {
+        let settings = crate::settings::Settings {
+            cast_devices: vec!["00:11:22:33:44:55".into(), "192.168.1.30".into()],
+            ..Default::default()
+        };
+        let library = fp_library::Library::open_in_memory().unwrap();
+        let private = Private::gather(&library, &[], &settings);
+        let mut f = facts("");
+        f.settings = serde_json::to_string(&settings).unwrap();
+        let text = Diagnostics::gather(&f, &private).report("").text;
+        assert!(text.contains("cast_devices"), "{text}");
+        assert!(
+            !text.contains("00:11") && !text.contains("192.168"),
+            "{text}"
+        );
     }
 
     #[test]

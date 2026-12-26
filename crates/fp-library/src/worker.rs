@@ -73,7 +73,8 @@ impl ThumbnailCrop {
 /// Reads metadata and frames from media. Implemented by the app on top of
 /// FFmpeg; the library only calls it from the worker thread. Any call may
 /// return [`Error::Cancelled`] to stop the pass and leave the video pending
-/// for the next one.
+/// for the next one, or [`Error::Unreachable`] to do so with the videos of
+/// its source.
 pub trait MediaProber: Send + Sync {
     /// Container and stream information for `location` (path or URL).
     fn probe(&self, location: &str) -> Result<ProbeInfo>;
@@ -282,7 +283,7 @@ fn process_one(
     if makes_thumbnail && rec.user_format.is_none() && untold {
         match prober.format_by_picture(&rec.location) {
             Ok(Some(found)) => detected = found,
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e @ (Error::Cancelled | Error::Unreachable(_))) => return Err(e),
             // A video that can't be decoded says so for its thumbnail.
             Ok(None) | Err(_) => {}
         }
@@ -312,7 +313,7 @@ fn process_one(
                 thumbnail = Some(p);
                 written = true;
             }
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e @ (Error::Cancelled | Error::Unreachable(_))) => return Err(e),
             Err(e) => thumb_error = Some(format!("thumbnail: {e}")),
         }
     }
@@ -358,14 +359,16 @@ fn sweep(library: &Library, options: &WorkerOptions) -> Result<()> {
 }
 
 /// Deletes the frames of videos no longer partly watched (all of them when
-/// turned off) and makes the missing ones. True when `stop` was set or the
-/// prober cancelled.
+/// turned off) and makes the missing ones. A source that doesn't answer is
+/// left for a later pass after its first video, counted in `unanswered`. True
+/// when `stop` was set or the prober cancelled.
 fn resume_thumbnails(
     library: &Library,
     prober: &dyn MediaProber,
     options: &WorkerOptions,
     stop: &AtomicBool,
     on_event: &mut dyn FnMut(WorkerEvent),
+    unanswered: &mut HashMap<MediaId, u32>,
 ) -> Result<bool> {
     let stale = library.take_resume_thumbnails(!options.resume_thumbnails)?;
     if !stale.is_empty() {
@@ -378,8 +381,10 @@ fn resume_thumbnails(
     if !options.resume_thumbnails {
         return Ok(false);
     }
+    let mut silent = HashSet::new();
     loop {
-        let batch = library.pending_resume_thumbnails(options.batch_size.max(1))?;
+        let batch =
+            library.pending_resume_thumbnails(options.batch_size.max(1), &silent, unanswered)?;
         if batch.is_empty() {
             return Ok(false);
         }
@@ -388,6 +393,9 @@ fn resume_thumbnails(
         for rec in &batch {
             if stop.load(Ordering::Relaxed) {
                 return Ok(true);
+            }
+            if silent.contains(&rec.source_id) {
+                continue;
             }
             let at = rec.resume_position;
             // A new name for each position, so the app shows the new frame
@@ -399,6 +407,11 @@ fn resume_thumbnails(
             let (made, error) = match write_frame(prober, options, rec, at, size, path) {
                 Ok(p) => (Some(p), None),
                 Err(Error::Cancelled) => return Ok(true),
+                Err(Error::Unreachable(_)) => {
+                    *unanswered.entry(rec.id).or_default() += 1;
+                    silent.insert(rec.source_id.clone());
+                    continue;
+                }
                 Err(e) => (None, Some(e.to_string())),
             };
             library.store_resume_thumbnail(rec, made.as_deref())?;
@@ -469,7 +482,8 @@ pub fn process_pending(
 }
 
 /// [`process_pending`], which counts in `unanswered` the videos their source
-/// didn't answer for, for the next pass.
+/// didn't answer for, for the next pass. The rest of that source's videos
+/// wait for it too.
 fn pass(
     library: &Library,
     prober: &dyn MediaProber,
@@ -482,14 +496,20 @@ fn pass(
     let mut total = library.pending_metadata_count(options.thumbnails)?;
     on_event(WorkerEvent::Started { pending: total });
     sweep(library, options)?;
-    let mut cancelled = resume_thumbnails(library, prober, options, stop, on_event)?;
+    let mut cancelled = resume_thumbnails(library, prober, options, stop, on_event, unanswered)?;
     if total > 0 {
         std::fs::create_dir_all(&options.cache_dir)
             .map_err(|e| Error::io(&options.cache_dir, e))?;
     }
     let mut done = 0;
+    let mut silent = HashSet::new();
     'outer: while !cancelled && !stop.load(Ordering::Relaxed) {
-        let batch = library.pending_metadata(options.batch_size.max(1), options.thumbnails)?;
+        let batch = library.pending_of(
+            options.batch_size.max(1),
+            options.thumbnails,
+            &silent,
+            unanswered,
+        )?;
         if batch.is_empty() {
             break;
         }
@@ -497,11 +517,19 @@ fn pass(
             if stop.load(Ordering::Relaxed) {
                 break 'outer;
             }
+            if silent.contains(&rec.source_id) {
+                continue;
+            }
             let r = match process_one(library, prober, options, rec) {
                 // Left pending for a later pass.
                 Err(Error::Cancelled) => {
                     cancelled = true;
                     break 'outer;
+                }
+                Err(Error::Unreachable(_)) => {
+                    *unanswered.entry(rec.id).or_default() += 1;
+                    silent.insert(rec.source_id.clone());
+                    continue;
                 }
                 // Probed again with the next batch.
                 Ok(None) => continue,
@@ -512,7 +540,7 @@ fn pass(
             total = total.max(done);
             report(library, rec, done, total, r, &mut stats, on_event)?;
         }
-        total = total.max(done + library.pending_metadata_count(options.thumbnails)?);
+        total = done + library.pending_count_of(options.thumbnails, &silent)?;
     }
     if !cancelled {
         identify(library, prober, stop, unanswered)?;
@@ -722,6 +750,9 @@ mod tests {
         cancel_from_call: Option<usize>,
         /// Sources that don't answer when asked what a video is known by.
         silent: HashSet<String>,
+        /// Videos whose source doesn't answer when they are read.
+        unreachable: Mutex<HashSet<String>>,
+        probed: Mutex<Vec<String>>,
         identified: Mutex<Vec<String>>,
     }
 
@@ -757,6 +788,10 @@ mod tests {
 
     impl MediaProber for FakeProber {
         fn probe(&self, location: &str) -> Result<ProbeInfo> {
+            self.probed.lock().unwrap().push(location.into());
+            if self.unreachable.lock().unwrap().contains(location) {
+                return Err(Error::Unreachable("no route to host".into()));
+            }
             self.infos
                 .get(location)
                 .cloned()
@@ -1176,7 +1211,11 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, WorkerEvent::ResumeThumbnail { error: Some(_), .. }))
         );
-        assert!(lib.pending_resume_thumbnails(10).unwrap().is_empty());
+        assert!(
+            lib.pending_resume_thumbnails(10, &HashSet::new(), &HashMap::new())
+                .unwrap()
+                .is_empty()
+        );
         let r = lib.get(id).unwrap().unwrap();
         assert!(r.resume_thumbnail.is_none());
         assert_eq!(r.picture(), None);
@@ -1668,5 +1707,78 @@ mod tests {
         assert!(got_error);
         drop(worker);
         assert_eq!(rx.iter().last(), Some(WorkerEvent::Stopped));
+    }
+
+    #[test]
+    fn videos_of_a_server_that_doesnt_answer_wait_for_the_next_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open_in_memory().unwrap();
+        let mut prober = FakeProber::default();
+        let videos = [
+            ("nas/a.mp4", "nas"),
+            ("nas/b.mp4", "nas"),
+            ("nas/c.mp4", "nas"),
+            ("pc/d.mp4", "pc"),
+            ("/e.mp4", "local"),
+        ];
+        let ids = videos.map(|(location, source)| {
+            prober = std::mem::take(&mut prober).with(
+                location,
+                1920,
+                1080,
+                60.0,
+                ContainerHints::default(),
+            );
+            lib.upsert(&MediaUpsert::new(location, source)).unwrap().id
+        });
+        watch(&lib, ids[1], 30.0);
+        *prober.unreachable.lock().unwrap() = ["nas/a.mp4", "nas/b.mp4", "nas/c.mp4"]
+            .map(String::from)
+            .into();
+        let options = opts(dir.path());
+        let mut unanswered = HashMap::new();
+        let mut go = |prober: &FakeProber| {
+            prober.probed.lock().unwrap().clear();
+            let stop = AtomicBool::new(false);
+            let mut events = Vec::new();
+            let stats = pass(
+                &lib,
+                prober,
+                &options,
+                &stop,
+                &mut |e| events.push(e),
+                &mut unanswered,
+            )
+            .unwrap();
+            let failed = events.iter().any(|e| {
+                matches!(
+                    e,
+                    WorkerEvent::Failed { .. }
+                        | WorkerEvent::ResumeThumbnail { error: Some(_), .. }
+                )
+            });
+            assert!(!failed, "{events:?}");
+            let mut probed = prober.probed.lock().unwrap().clone();
+            probed.dedup();
+            (stats.processed, probed)
+        };
+        // The headset's first; the server's played one is asked for its
+        // frame, and then one for the rest.
+        let (processed, probed) = go(&prober);
+        assert_eq!(processed, 2);
+        assert_eq!(probed, ["nas/b.mp4", "/e.mp4", "nas/a.mp4", "pc/d.mp4"]);
+        for id in &ids[..3] {
+            let r = lib.get(*id).unwrap().unwrap();
+            assert!(!r.probed && r.probe_error.is_none());
+        }
+        // One that alone can't be reached comes after the others.
+        *prober.unreachable.lock().unwrap() = ["nas/a.mp4".to_string()].into();
+        let (processed, probed) = go(&prober);
+        assert_eq!(processed, 2);
+        assert_eq!(probed.last().unwrap(), "nas/a.mp4");
+        prober.unreachable.lock().unwrap().clear();
+        assert_eq!(go(&prober).0, 1);
+        assert_eq!(lib.pending_metadata_count(true).unwrap(), 0);
+        assert!(lib.get(ids[1]).unwrap().unwrap().resume_thumbnail.is_some());
     }
 }
