@@ -30,7 +30,10 @@ FP_WHATS_NEW="$(tools/whats-new.sh "$version")"
 export FP_WHATS_NEW
 
 echo "== building FramePlayerX $version for Windows"
-cargo build --release --target "$target" -p frameplayerx
+# The app's own crate on all cores, which takes a third off its time. What
+# must be fast is in the other crates.
+cargo build --release --target "$target" -p frameplayerx \
+  --config 'profile.release.package.frameplayerx.codegen-units=16'
 
 stage=dist/stage-windows/frameplayerx
 rm -rf dist/stage-windows && mkdir -p "$stage/licenses"
