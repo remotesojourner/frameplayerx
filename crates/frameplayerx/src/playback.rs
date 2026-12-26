@@ -4265,9 +4265,10 @@ mod tests {
         );
         // AV1 where the device lists no AV01, as on SteamOS 0.5.9 and where
         // tests run: no hardware decoding (like VP9), whether it was tried
-        // or hardware decoding is off.
+        // or hardware decoding is off. A PC's GPU may have it.
         let no_av1 = "unsupported: no V4L2 decoder for Av1 with NV12 output";
-        for (on, error) in [(true, Some(no_av1)), (false, None)] {
+        let off = (!fp_media::av1_hardware()).then_some((false, None));
+        for (on, error) in [(true, Some(no_av1))].into_iter().chain(off) {
             let n = slow_decode_notice(&stream("av1", 8), on, error, &nobody).detail;
             assert!(n.contains("for AV1,"), "{n}");
             assert_eq!(
@@ -4663,7 +4664,7 @@ mod tests {
 
         // 3. Pick Film.ja.srt, then reopen from Home / History again: the saved
         //    subtitle file choice is restored.
-        let ja_loc = dir.join("Film.ja.srt").to_string_lossy().into_owned();
+        let ja_loc = fp_core::local::location(&dir.join("Film.ja.srt")).unwrap();
         pb.picked.subtitles = Some(PickedSubtitles::File(ja_loc.clone()));
         pb.save_tracks(&library);
         pb.close(&library);

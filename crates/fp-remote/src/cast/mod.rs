@@ -344,11 +344,17 @@ fn uuid(hex: &str) -> String {
 /// What a device is remembered by: its network adapter's address, as the
 /// router may give it another IP address tomorrow, else its IP address.
 fn device_of(ip: IpAddr) -> String {
-    let arp = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
-    adapter_of(&arp, ip).unwrap_or_else(|| ip.to_string())
+    #[cfg(windows)]
+    let adapter = crate::net::adapter_of(ip);
+    #[cfg(not(windows))]
+    let adapter = std::fs::read_to_string("/proc/net/arp")
+        .ok()
+        .and_then(|arp| adapter_of(&arp, ip));
+    adapter.unwrap_or_else(|| ip.to_string())
 }
 
 /// `ip`'s adapter address in `/proc/net/arp`.
+#[cfg(not(windows))]
 fn adapter_of(arp: &str, ip: IpAddr) -> Option<String> {
     let ip = ip.to_string();
     arp.lines()
@@ -737,6 +743,12 @@ mod tests {
     }
 
     #[test]
+    fn a_device_without_an_adapter_goes_by_its_ip_address() {
+        assert_eq!(device_of("127.0.0.1".parse().unwrap()), "127.0.0.1");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn a_device_goes_by_its_adapter() {
         let arp = "\
 IP address       HW type     Flags       HW address            Mask     Device
@@ -747,7 +759,6 @@ IP address       HW type     Flags       HW address            Mask     Device
         assert_eq!(of("192.168.1.20").as_deref(), Some("a4:83:e7:01:02:03"));
         assert_eq!(of("192.168.1.21"), None, "not known yet");
         assert_eq!(of("192.168.1.2"), None);
-        assert_eq!(device_of("127.0.0.1".parse().unwrap()), "127.0.0.1");
     }
 
     #[test]

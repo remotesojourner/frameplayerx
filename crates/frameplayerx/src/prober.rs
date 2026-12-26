@@ -213,6 +213,14 @@ pub(crate) fn background() {
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, 10);
     }
+    #[cfg(windows)]
+    // SAFETY: a plain call on the calling thread.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 }
 
 /// The part of a frame a thumbnail of a video in `crop`'s format shows.

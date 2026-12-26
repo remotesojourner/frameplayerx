@@ -29,8 +29,12 @@ fn local(unix: i64) -> Option<libc::tm> {
     // SAFETY: tm is plain data, for which all zeros is a value.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are to locals that outlive the call.
-    let done = unsafe { libc::localtime_r(&time, &mut tm) };
-    (!done.is_null()).then_some(tm)
+    #[cfg(unix)]
+    let done = unsafe { !libc::localtime_r(&time, &mut tm).is_null() };
+    // SAFETY: as above.
+    #[cfg(windows)]
+    let done = unsafe { libc::localtime_s(&mut tm, &time) == 0 };
+    done.then_some(tm)
 }
 
 fn write(twenty_four: bool, hour: i32, minute: i32) -> String {

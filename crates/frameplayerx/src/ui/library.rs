@@ -343,7 +343,7 @@ pub(crate) fn request(r: &MediaRecord) -> OpenRequest {
     OpenRequest {
         location: r.location.clone(),
         source_id: (!r.source_id.is_empty()
-            && !r.location.starts_with('/')
+            && !fp_core::local::is_path(&r.location)
             && !r.location.starts_with(fp_core::volume::SCHEME))
         .then(|| r.source_id.clone()),
         entry: None,

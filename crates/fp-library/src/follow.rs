@@ -12,8 +12,8 @@ use fp_core::volume::{self, Mounts};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::{
-    NOTHING_KEPT, get_conn, json, json_opt, on_inserted_cards, prune_tags, query_records,
-    remake_pictures,
+    NOTHING_KEPT, ON_THIS_DEVICE, get_conn, json, json_opt, on_inserted_cards, prune_tags,
+    query_records, remake_pictures,
 };
 use crate::record::{TimedTrack, effective_columns, evidence_str, stem_of};
 use crate::{
@@ -63,9 +63,7 @@ impl Library {
     /// Notes what the filesystem `rec`'s file is on was mounted from, if the
     /// file is there. A card has its ID in the location.
     fn note_mount(&self, rec: &MediaRecord, mounts: &Mounts) -> Result<()> {
-        let from = rec
-            .location
-            .starts_with('/')
+        let from = fp_core::local::is_path(&rec.location)
             .then(|| mounts.holding(Path::new(&rec.location)));
         let Some(from) = from.flatten() else {
             return Ok(());
@@ -150,13 +148,12 @@ impl Library {
     /// or moved, and has the row for the file's new place absorb the old
     /// one. Returns those rows.
     pub(crate) fn follow_files(&self) -> Result<Vec<MediaId>> {
-        let on_headset = "(m.location LIKE '/%' OR m.location LIKE 'volume:%')";
         let hidden = self.hidden();
         let kept = self.with(|c| {
             query_records(
                 c,
                 &format!(
-                    "WHERE m.known_by IS NOT NULL AND {on_headset} AND NOT {NOTHING_KEPT}
+                    "WHERE m.known_by IS NOT NULL AND {ON_THIS_DEVICE} AND NOT {NOTHING_KEPT}
                        AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.media_id = m.id)"
                 ),
                 [],
@@ -176,7 +173,7 @@ impl Library {
             let same_size = self.with(|c| {
                 query_records(
                     c,
-                    &format!("WHERE m.size = ?1 AND m.id <> ?2 AND {on_headset} ORDER BY m.id"),
+                    &format!("WHERE m.size = ?1 AND m.id <> ?2 AND {ON_THIS_DEVICE} ORDER BY m.id"),
                     params![i64::try_from(size).unwrap_or(i64::MAX), old.id.0],
                 )
             })?;
@@ -365,7 +362,8 @@ mod tests {
     }
 
     fn at(lib: &Library, path: &Path) -> Option<MediaRecord> {
-        lib.get_by_location(&path.to_string_lossy()).unwrap()
+        lib.get_by_location(&fp_core::local::location(path).unwrap())
+            .unwrap()
     }
 
     /// Plays the video up to `seconds`, and notes its file as the app does.

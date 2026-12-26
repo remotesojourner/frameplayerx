@@ -5,22 +5,11 @@ use std::path::PathBuf;
 
 pub use fp_core::volume::REMOVABLE_ROOT;
 
-/// Mounted microSD cards and USB drives, as last looked
+/// Mounted microSD cards and USB drives, or a PC's drives, as last looked
 /// ([`refresh_mounts`]).
-pub fn removable_mounts() -> Vec<PathBuf> {
-    fp_core::volume::mounted()
-        .into_iter()
-        .map(|v| v.mount)
-        .collect()
-}
-
-/// Looks again which microSD cards and USB drives are mounted.
-pub fn refresh_mounts() -> Vec<PathBuf> {
-    fp_core::volume::refresh()
-        .into_iter()
-        .map(|v| v.mount)
-        .collect()
-}
+pub use fp_core::volume::mounted as removable_mounts;
+/// Looks again which of them are mounted.
+pub use fp_core::volume::refresh as refresh_mounts;
 
 /// A drive partition SteamOS left unmounted that FramePlayerX mounts itself.
 #[derive(Clone, Debug, PartialEq, Eq)]

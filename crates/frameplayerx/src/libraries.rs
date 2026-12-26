@@ -26,12 +26,11 @@ pub fn config_in(
         return Err("Enter the folder's full path".into());
     }
     let path: PathBuf = path.components().collect();
-    let removable = Path::new(volume::REMOVABLE_ROOT);
-    if removable.starts_with(&path) {
+    let text = fp_core::local::location(&path).ok_or(tr!("library-error-name"))?;
+    if volume::holds_drives(&text) {
         return Err(tr!("library-error-choose-folder").into());
     }
-    let text = path.to_str().ok_or(tr!("library-error-name"))?;
-    let stable = volume::stable_in(volumes, text);
+    let stable = volume::stable_in(volumes, &text);
     if let Some((card, folder)) = volume::split(&stable) {
         let label = volumes
             .iter()
@@ -48,13 +47,13 @@ pub fn config_in(
             }),
         });
     }
-    if path.starts_with(removable) {
+    if path.starts_with(volume::REMOVABLE_ROOT) {
         return Err(tr!("library-error-no-id").into());
     }
     Ok(LibraryConfig {
         id,
         name,
-        folder: path,
+        folder: text.into(),
         card: None,
     })
 }
@@ -97,10 +96,11 @@ pub fn present(config: &LibraryConfig) -> bool {
 }
 
 /// Folders worth offering for a new library: the usual video folders and
-/// the top of each card, unless a library has them already.
+/// the top of each card or of a PC's drive, unless a library has them
+/// already.
 pub fn suggestions(configs: &[SourceConfig]) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = fp_core::dirs::home() {
         for d in ["Videos", "Downloads", "Movies"] {
             out.push(home.join(d));
         }
@@ -108,8 +108,8 @@ pub fn suggestions(configs: &[SourceConfig]) -> Vec<PathBuf> {
     out.extend(
         volume::mounted()
             .into_iter()
-            .filter(|v| v.id.is_some())
-            .map(|v| v.mount),
+            .filter(|v| cfg!(windows) || v.id.is_some())
+            .map(|v| v.mount.components().collect()),
     );
     out.retain(|p| {
         config_for(String::new(), String::new(), p).is_ok_and(|c| overlap(&c, configs).is_none())
@@ -121,6 +121,7 @@ pub fn suggestions(configs: &[SourceConfig]) -> Vec<PathBuf> {
 /// is out.
 pub fn display_location(location: &str) -> String {
     match volume::resolve(location) {
+        Some(path) if cfg!(windows) && fp_core::local::is_path(&path) => path.replace('/', "\\"),
         Some(path) => path.into_owned(),
         None => match volume::split(location) {
             Some((_, "")) | None => tr!("location-card-out").to_string(),
@@ -141,6 +142,23 @@ pub fn default_name(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// Two cards, the folder that holds them, and one on the device itself.
+    #[cfg(not(windows))]
+    mod places {
+        pub const SDCARD: &str = "/run/media/deck/SDCARD";
+        pub const USB: &str = "/run/media/deck/USB";
+        pub const ABOVE: &str = "/run/media/deck";
+        pub const VIDEOS: &str = "/home/deck/Videos";
+    }
+    #[cfg(windows)]
+    mod places {
+        pub const SDCARD: &str = "E:/";
+        pub const USB: &str = "F:/";
+        pub const ABOVE: &str = "C:/";
+        pub const VIDEOS: &str = "C:/Users/deck/Videos";
+    }
+    use places::{ABOVE, SDCARD, USB, VIDEOS};
+
     fn card(mount: &str, id: &str) -> Volume {
         Volume {
             mount: PathBuf::from(mount),
@@ -155,56 +173,56 @@ mod tests {
 
     #[test]
     fn folders_on_cards_are_kept_by_the_card() {
-        let v = [card("/run/media/deck/SDCARD", "AAAA-0001")];
-        let c = lib(&v, "clips", "/run/media/deck/SDCARD/Clips/");
+        let v = [card(SDCARD, "AAAA-0001")];
+        let c = lib(&v, "clips", &format!("{SDCARD}/Clips/"));
         assert_eq!(c.folder, PathBuf::from("Clips"));
         assert_eq!(
             c.card,
             Some(CardRef {
                 id: "AAAA-0001".into(),
-                label: "SDCARD".into()
+                label: v[0].name(),
             })
         );
         assert_eq!(c.root(), "volume:AAAA-0001/Clips");
-        let whole = lib(&v, "card", "/run/media/deck/SDCARD");
+        let whole = lib(&v, "card", SDCARD);
         assert_eq!(whole.root(), "volume:AAAA-0001");
 
-        let home = lib(&v, "movies", "/home/deck/Videos/Movies");
+        let movies = format!("{VIDEOS}/Movies");
+        let home = lib(&v, "movies", &movies);
         assert_eq!(home.card, None);
-        assert_eq!(home.root(), "/home/deck/Videos/Movies");
+        assert_eq!(home.root(), movies);
 
         let refused = |p: &str| config_in(&v, "x".into(), "x".into(), Path::new(p)).is_err();
         assert!(refused("Videos"), "relative");
-        assert!(refused("/run/media/deck"), "holds the cards");
+        assert!(refused(ABOVE), "holds the cards, or all of Windows");
         assert!(refused("/"), "holds the cards");
-        assert!(refused("/run/media/deck/USB/x"), "a drive without an ID");
+        if cfg!(windows) {
+            assert_eq!(lib(&v, "nas", USB).root(), USB, "a drive without an ID");
+        } else {
+            assert!(refused(&format!("{USB}/x")), "a drive without an ID");
+        }
     }
 
     #[test]
     fn libraries_may_not_overlap() {
-        let v = [
-            card("/run/media/deck/SDCARD", "AAAA-0001"),
-            card("/run/media/deck/USB", "BBBB-0002"),
-        ];
+        let v = [card(SDCARD, "AAAA-0001"), card(USB, "BBBB-0002")];
         let others: Vec<SourceConfig> = [
-            lib(&v, "movies", "/home/deck/Videos/Movies"),
-            lib(&v, "clips", "/run/media/deck/SDCARD/Clips"),
+            lib(&v, "movies", &format!("{VIDEOS}/Movies")),
+            lib(&v, "clips", &format!("{SDCARD}/Clips")),
         ]
         .into_iter()
         .map(SourceConfig::Library)
         .collect();
-        let check = |p: &str| overlap(&lib(&v, "new", p), &others);
-        assert_eq!(check("/home/deck/Videos"), Some("movies"), "holds one");
-        assert_eq!(check("/home/deck/Videos/Movies/Old"), Some("movies"));
-        assert_eq!(check("/home/deck/Videos/Movies"), Some("movies"));
-        assert_eq!(check("/home/deck/Videos/Movies 2"), None);
-        assert_eq!(check("/run/media/deck/SDCARD"), Some("clips"));
-        assert_eq!(check("/run/media/deck/SDCARD/Trips"), None);
-        assert_eq!(check("/run/media/deck/USB/Clips"), None, "another card");
+        let check = |root: &str, p: &str| overlap(&lib(&v, "new", &format!("{root}/{p}")), &others);
+        assert_eq!(check(VIDEOS, ""), Some("movies"), "holds one");
+        assert_eq!(check(VIDEOS, "Movies/Old"), Some("movies"));
+        assert_eq!(check(VIDEOS, "Movies"), Some("movies"));
+        assert_eq!(check(VIDEOS, "Movies 2"), None);
+        assert_eq!(check(SDCARD, ""), Some("clips"));
+        assert_eq!(check(SDCARD, "Trips"), None);
+        assert_eq!(check(USB, "Clips"), None, "another card");
         // Editing a library doesn't clash with itself.
-        assert_eq!(
-            overlap(&lib(&v, "movies", "/home/deck/Videos/Movies/New"), &others),
-            None
-        );
+        let edited = lib(&v, "movies", &format!("{VIDEOS}/Movies/New"));
+        assert_eq!(overlap(&edited, &others), None);
     }
 }

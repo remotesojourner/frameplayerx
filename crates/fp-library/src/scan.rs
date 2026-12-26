@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use fp_core::local::location;
 use fp_core::source::{Entry, EntryKind, is_script_name, is_subtitle_name, is_video_name};
 use rusqlite::{Row, params};
 use walkdir::WalkDir;
@@ -276,7 +277,7 @@ fn mtime_secs(meta: &std::fs::Metadata) -> Option<i64> {
 }
 
 fn path_string(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    fp_core::local::normal(&p.to_string_lossy()).into_owned()
 }
 
 /// Script names in the interactive fallback folder.
@@ -592,11 +593,11 @@ impl Library {
         // Where a file under the folder is located.
         let locate = |path: &Path| -> Option<String> {
             match &options.location_root {
-                Some(base) => match path.strip_prefix(&root).ok()?.to_str()? {
+                Some(base) => match &*location(path.strip_prefix(&root).ok()?)? {
                     "" => Some(base.clone()),
                     rest => Some(format!("{}/{rest}", base.trim_end_matches('/'))),
                 },
-                None => path.to_str().map(str::to_string),
+                None => location(path),
             }
         };
         let mut errors: Vec<ScanError> = Vec::new();
@@ -861,7 +862,7 @@ mod tests {
         );
         assert_eq!(calls.last().unwrap().phase, ScanPhase::MarkingMissing);
 
-        let loc = |p: &Path| p.to_str().unwrap().to_string();
+        let loc = |p: &Path| location(p).unwrap();
         let scene = lib
             .get_by_location(&loc(&root.join("Scene_180_LR.mp4")))
             .unwrap()
@@ -914,7 +915,7 @@ mod tests {
         let r1 = lib.scan_folder(&root, "local", &o, |_| {}).unwrap();
         assert_eq!(r1.added, 3);
 
-        let loc = |n: &str| root.join(n).to_str().unwrap().to_string();
+        let loc = |n: &str| location(&root.join(n)).unwrap();
         let b = lib.get_by_location(&loc("b.mp4")).unwrap().unwrap();
         lib.set_rating(b.id, 4).unwrap();
         lib.set_tags(b.id, &["keep"]).unwrap();

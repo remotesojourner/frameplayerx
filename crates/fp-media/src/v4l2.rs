@@ -103,6 +103,7 @@ pub(crate) const CAPTURE_BUFFERS: u32 = 8;
 pub(crate) const MAX_LENT: u32 = 7;
 /// Shared frames the player queues ahead. Each holds a decoder buffer, and
 /// the decoder runs well ahead of real time, so fewer than copies.
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 pub(crate) const SHARED_QUEUE: usize = 3;
 
 /// Whether the CAPTURE buffer just dequeued may be lent out with its frame:
@@ -1452,7 +1453,9 @@ impl Timestamps {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{V4l2Decoder, has_decoder};
+pub(crate) use linux::V4l2Decoder;
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
+pub(crate) use linux::has_decoder;
 
 /// Ends the helper processes of Steam's browser that hold the hardware
 /// decoder, to make room on it for a video: Steam starts them again and
@@ -1471,10 +1474,10 @@ pub fn free_steam_browser_decoder() -> std::io::Result<usize> {
     Ok(0)
 }
 
-/// Whether the native decoder may be tried at all: Linux only, and
-/// `FRAMEPLAYERX_V4L2=0` turns it off.
+/// Whether the native decoder may be tried at all: not on a PC, whose video
+/// devices are webcams, and `FRAMEPLAYERX_V4L2=0` turns it off.
 pub(crate) fn enabled() -> bool {
-    cfg!(target_os = "linux") && !matches!(std::env::var("FRAMEPLAYERX_V4L2").as_deref(), Ok("0"))
+    !fp_core::on_a_pc() && !matches!(std::env::var("FRAMEPLAYERX_V4L2").as_deref(), Ok("0"))
 }
 
 #[cfg(target_os = "linux")]
@@ -2237,6 +2240,7 @@ mod linux {
     }
 
     /// Whether a device decodes `codec` ([`find_device`]), closed again.
+    #[cfg(not(target_arch = "x86_64"))]
     pub(crate) fn has_decoder(codec: Codec) -> bool {
         find_device(codec).is_ok()
     }
@@ -3577,6 +3581,8 @@ mod linux {
                 uv_offset,
                 buffer: export.id,
                 set: cap.set,
+                #[cfg(target_arch = "x86_64")]
+                image: 0,
             };
             let (export, returns, set) = (export.clone(), self.returns.clone(), cap.set);
             let release = move || {

@@ -57,6 +57,27 @@ pub fn path_of(location: &str) -> Option<PathBuf> {
 }
 
 /// Bytes free on the disk `path` is on.
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let folder: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: a NUL-terminated path and a place for the answer; the others
+    // may be null.
+    let done = unsafe {
+        GetDiskFreeSpaceExW(
+            folder.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (done != 0).then_some(free)
+}
+
+/// Bytes free on the disk `path` is on.
+#[cfg(unix)]
 pub fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -475,7 +496,7 @@ fn disk_stop(e: &std::io::Error, folder: &str) -> Stop {
     if path_of(folder).is_none() {
         return Stop::Paused;
     }
-    if e.raw_os_error() == Some(libc::ENOSPC) {
+    if e.kind() == std::io::ErrorKind::StorageFull {
         return Stop::Failed(tr!("download-no-space").to_string());
     }
     Stop::Failed(e.to_string())

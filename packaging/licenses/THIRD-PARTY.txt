@@ -1,4 +1,5 @@
-FramePlayerX bundles these libraries as separate shared objects in lib/:
+FramePlayerX bundles these libraries as separate shared objects in lib/, and
+on Windows as DLLs next to frameplayerx.exe:
 
 FFmpeg 7.1.1 (libavformat, libavcodec, libavfilter, libavutil, libswresample,
   libswscale)
@@ -10,7 +11,8 @@ FFmpeg 7.1.1 (libavformat, libavcodec, libavfilter, libavutil, libswresample,
   FramePlayerX repository, https://github.com/remotesojourner/frameplayerx
   You may replace the libraries in lib/ with your own build of the same
   major versions (libavcodec.so.61, libavfilter.so.10, libavformat.so.61,
-  libavutil.so.59, libswresample.so.5, libswscale.so.8).
+  libavutil.so.59, libswresample.so.5, libswscale.so.8; on Windows
+  avcodec-61.dll and so on).
 
 dav1d 1.5.3 (statically linked into libavcodec)
   Licence: BSD 2-Clause, text in dav1d-COPYING.txt.

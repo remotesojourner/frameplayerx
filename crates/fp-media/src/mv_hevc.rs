@@ -607,8 +607,8 @@ fn tagged(data: &[u8], pts: i64, duration: i64, key: bool) -> Result<Packet> {
 
 /// Puts `left` and `right` side by side into `out`; views of different
 /// sizes (which FFmpeg doesn't decode together) as `left` on both sides.
-/// The hardware decoder's 10-bit pictures (Q10C), which only the GPU reads,
-/// are paired as they are, for the GPU to put side by side.
+/// The hardware decoder's pictures that only the GPU reads (Q10C, and shared
+/// ones) are paired as they are, for the GPU to put side by side.
 fn put_side_by_side(out: &mut Frame, left: &Frame, right: &Frame) -> Result<()> {
     // SAFETY: decoded frames of the same stream; out is ours to fill.
     unsafe {
@@ -618,9 +618,6 @@ fn put_side_by_side(out: &mut Frame, left: &Frame, right: &Frame) -> Result<()> 
         } else {
             left
         };
-        if l.format == crate::frame::PIX_FMT_Q10C {
-            return crate::frame::set_q10c_pair(out.as_ptr(), left.as_ptr(), right.as_ptr());
-        }
         side_by_side(out.as_ptr(), left.as_ptr(), right.as_ptr())
     }
 }

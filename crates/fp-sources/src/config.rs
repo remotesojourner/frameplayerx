@@ -138,7 +138,7 @@ impl LibraryConfig {
         match &self.card {
             Some(c) if folder.is_empty() => format!("{}{}", fp_core::volume::SCHEME, c.id),
             Some(c) => format!("{}{}/{folder}", fp_core::volume::SCHEME, c.id),
-            None => folder.into_owned(),
+            None => fp_core::local::normal(&folder).into_owned(),
         }
     }
 }

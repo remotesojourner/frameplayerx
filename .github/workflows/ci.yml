@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: third_party/ffmpeg
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/requirements.txt') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-vulkan.patch', 'tools/requirements.txt') }}
           lookup-only: true
       - name: Install FFmpeg's build tools
         if: steps.cached.outputs.cache-hit != 'true'
@@ -162,7 +162,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/bin/pip" install --quiet -r tools/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-      - name: Build FFmpeg (x86_64 for tests, aarch64 for the Frame)
+      - name: Build FFmpeg (x86_64 for tests and Linux PCs, aarch64 for the Frame)
         if: steps.cached.outputs.cache-hit != 'true'
         run: tools/build-ffmpeg.sh x86_64 aarch64
       - name: Save FFmpeg builds
@@ -170,7 +170,49 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: third_party/ffmpeg
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/requirements.txt') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-vulkan.patch', 'tools/requirements.txt') }}
+
+  # The PC version's for Windows, in a cache of its own: Windows can't unpack
+  # the links among the others.
+  ffmpeg-windows:
+    if: needs.version.outputs.checks == 'true'
+    needs: [version]
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+      # Windows checks files out with other line endings, so it can't work
+      # the key out itself.
+      - name: What it is built from
+        id: key
+        run: echo "key=ffmpeg-windows-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-vulkan.patch', 'tools/requirements.txt') }}" >> "$GITHUB_OUTPUT"
+      - name: Look for the FFmpeg build
+        id: cached
+        uses: actions/cache/restore@v6
+        with:
+          path: third_party/ffmpeg/x86_64-windows
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Install FFmpeg's build tools
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build nasm pkg-config mingw-w64
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r tools/requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Build FFmpeg for Windows
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: tools/build-ffmpeg.sh x86_64-windows
+      - name: Save the FFmpeg build
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: third_party/ffmpeg/x86_64-windows
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
 
   lint:
     if: needs.version.outputs.checks == 'true'
@@ -219,6 +261,8 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/third_party/ffmpeg/x86_64/lib
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          # Tests the app as the Frame's; the windows job tests a PC's.
+          FRAMEPLAYERX_HEADSET: 1
         run: cargo test --workspace
 
   # Every screen as a flat PNG, for design review (artifact ui-preview), and
@@ -271,12 +315,99 @@ jobs:
           name: frameplayerx-aarch64
           path: dist/
 
+  package-linux:
+    if: needs.version.outputs.checks == 'true'
+    needs: [version, ffmpeg]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # As for the Frame's package.
+          fetch-depth: 0
+      - name: Stamp version
+        run: |
+          sed -i 's/^version = .*/version = "${{ needs.version.outputs.version }}"/' crates/frameplayerx/Cargo.toml
+      # The Frame's package's downloaded crates, and nothing it built: another
+      # target folder would push the other jobs' caches out.
+      - uses: ./.github/actions/setup
+        with:
+          cache: package
+          save: 'false'
+          tools: 'true'
+      - name: Package for Linux PCs (x86_64, glibc 2.28)
+        env:
+          FP_OPENSUBTITLES_API_KEY: ${{ secrets.FP_OPENSUBTITLES_API_KEY || vars.FP_OPENSUBTITLES_API_KEY }}
+        run: tools/package-linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frameplayerx-linux
+          path: dist/
+
+  # The PC version for Windows: its lint, tests and package side by side. The
+  # runners have no GPU, so the drawing tests pass over themselves here. Only
+  # the downloaded crates are cached, as three more target folders would push
+  # the other jobs' out.
+  windows:
+    if: needs.version.outputs.checks == 'true'
+    needs: [version, ffmpeg-windows]
+    strategy:
+      matrix:
+        job: [lint, test, package]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # As for the Frame's package.
+          fetch-depth: 0
+      - name: Install Rust
+        run: rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-
+      - name: FFmpeg build
+        uses: actions/cache/restore@v6
+        with:
+          path: third_party/ffmpeg/x86_64-windows
+          key: ${{ needs.ffmpeg-windows.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Clippy
+        if: matrix.job == 'lint'
+        run: cargo clippy --workspace --exclude frame-probe --all-targets -- -D warnings
+      - name: Tests
+        if: matrix.job == 'test'
+        run: |
+          export PATH="$PWD/third_party/ffmpeg/x86_64-windows/lib:$PATH"
+          cargo test --workspace --exclude frame-probe --exclude frameplayerx-install
+      - name: Stamp version
+        if: matrix.job == 'package'
+        run: |
+          sed -i 's/^version = .*/version = "${{ needs.version.outputs.version }}"/' crates/frameplayerx/Cargo.toml
+      - name: Package for Windows
+        if: matrix.job == 'package'
+        env:
+          FP_OPENSUBTITLES_API_KEY: ${{ secrets.FP_OPENSUBTITLES_API_KEY || vars.FP_OPENSUBTITLES_API_KEY }}
+        run: tools/package-windows.sh
+      - uses: actions/upload-artifact@v7
+        if: matrix.job == 'package'
+        with:
+          name: frameplayerx-windows
+          path: dist/
+
   # One result for the checks above, under the name branch protection asks
   # for: it fails when any of them didn't pass, and passes when a change
   # touched nothing to check.
   check:
     if: always()
-    needs: [version, ffmpeg, lint, test, preview, package]
+    needs: [version, ffmpeg, ffmpeg-windows, lint, test, preview, package, package-linux, windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Every check passed
@@ -286,7 +417,8 @@ jobs:
           RESULTS: >-
             ${{ needs.ffmpeg.result }} ${{ needs.lint.result }}
             ${{ needs.test.result }} ${{ needs.preview.result }}
-            ${{ needs.package.result }}
+            ${{ needs.package.result }} ${{ needs.ffmpeg-windows.result }}
+            ${{ needs.windows.result }} ${{ needs.package-linux.result }}
         run: |
           if [ "$VERSION" != success ]; then
             echo "::error::the version job ended $VERSION"
@@ -415,6 +547,14 @@ jobs:
         with:
           name: frameplayerx-aarch64
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: frameplayerx-windows
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: frameplayerx-linux
+          path: dist
       - uses: actions/cache/restore@v6
         with:
           path: installers
@@ -461,7 +601,9 @@ jobs:
             } > ../dist/notes.md
             mv ../dist/notes.md ../dist/RELEASE_NOTES.md
           fi
-      - name: Sign the update manifest
+      # The headset's package came with a manifest of its own; this one
+      # offers PCs theirs too.
+      - name: Write and sign the update manifest
         working-directory: src
         env:
           FP_RELEASE_KEY: ${{ secrets.FP_RELEASE_KEY }}
@@ -473,6 +615,12 @@ jobs:
           rustup toolchain install
           # Built first, so the key is on disk only while it signs.
           cargo build --release -p fp-updater --bin fp-release
+          target/release/fp-release manifest --version "${TAG#v}" \
+            --zip "../dist/frameplayerx-${TAG#v}-aarch64.zip" \
+            --windows-zip "../dist/frameplayerx-${TAG#v}-windows.zip" \
+            --linux-zip "../dist/frameplayerx-${TAG#v}-linux.zip" \
+            --url-base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --out ../dist/manifest.json
           umask 077
           printf '%s\n' "$FP_RELEASE_KEY" > "$RUNNER_TEMP/release.key"
           target/release/fp-release sign ../dist/manifest.json --key "$RUNNER_TEMP/release.key"
@@ -484,7 +632,7 @@ jobs:
       - name: Publish the release
         id: publish
         run: |
-          files=(dist/frameplayerx-*.zip dist/manifest.json dist/manifest.json.sig
+          files=(dist/frameplayerx-*.zip dist/FramePlayerX-Setup.exe dist/manifest.json dist/manifest.json.sig
             dist/frameplayerx.json installers/frameplayerx-install-*
             src/tools/frame-desktop-install/frameplayerx-desktop-install.py
             src/tools/frame-desktop-install/Install-FramePlayerX.desktop

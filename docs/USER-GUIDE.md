@@ -2,7 +2,8 @@
 
 FramePlayerX plays flat, 180°, 360° and fisheye videos, in 2D or 3D, on the
 Steam Frame. Your videos can be on the headset, a microSD card, a USB drive,
-your network or a media server.
+your network or a media server. It runs standalone on the headset, or
+[on a PC](#on-a-pc) through SteamVR.
 
 - **Set up**: [Install](#install), [Updating](#updating),
   [Uninstall](#uninstall)
@@ -16,23 +17,28 @@ your network or a media server.
 - **Smooth playback**: [Display](#display),
   [Hardware decoding](#hardware-decoding),
   [Server transcoding](#server-transcoding)
-- **More**: [Haptics](#haptics), [Remote control](#remote-control),
-  [Casting](#casting), [Language](#language),
-  [Troubleshooting](#troubleshooting)
+- **More**: [On a PC](#on-a-pc), [Haptics](#haptics),
+  [Remote control](#remote-control), [Casting](#casting),
+  [Language](#language), [Troubleshooting](#troubleshooting)
 
 ## Install
 
-There are four ways to install FramePlayerX:
+FramePlayerX runs standalone on the headset, or on your PC through SteamVR. You
+can install both.
 
-| Way | What you need |
-|---|---|
-| [On the headset](#on-the-headset) | Only the headset, in Desktop Mode |
-| [With Frame Control](#with-frame-control) | A PC with Frame Control, and Developer Mode on the headset |
-| [With the PC installer](#with-the-pc-installer) | A PC with a terminal, and Developer Mode on the headset |
-| [By hand](#by-hand) | The release's zip file |
+| Runs on | Way to install it | What you need |
+|---|---|---|
+| Headset | [On the headset](#on-the-headset) | Only the headset, in Desktop Mode |
+| Headset | [With Frame Control](#with-frame-control) | A PC with Frame Control, and Developer Mode on the headset |
+| Headset | [From a PC's terminal](#from-a-pcs-terminal) | A PC with a terminal, and Developer Mode on the headset |
+| Headset | [By hand](#by-hand) | The release's zip file |
+| PC | [Windows PC](#windows-pc) | SteamVR, and Windows 10 or 11 |
+| PC | [Linux PC](#linux-pc) | SteamVR, and a 64-bit Linux |
+| PC | [PC without installing](#pc-without-installing) | SteamVR, and the release's zip file |
 
-Afterwards, start FramePlayerX from your Steam library. Your headset's own
-videos are under **On this device**; for others, [add a source](#sources).
+Afterwards, start FramePlayerX from your Steam library on the headset, or from
+the Start or app menu on a PC. The videos on the headset or PC are under **On
+this device**; for others, [add a source](#sources).
 
 ### On the headset
 
@@ -84,7 +90,7 @@ frame-control://install?manifest=https%3A%2F%2Fgithub.com%2Fremotesojourner%2Ffr
 Frame Control installs the latest release into `~/devkit-game/FramePlayerX`,
 adds it to your Steam library and lists it under its **Sideloaded titles**.
 
-### With the PC installer
+### From a PC's terminal
 
 1. Turn on **Developer Mode** on the headset (Steam Settings › System ›
    Developer Mode).
@@ -118,6 +124,46 @@ as `~/frameplayerx.old`.
 
 Copy the release's zip to the headset, unzip it into your home folder, and add
 `~/frameplayerx/frameplayerx.sh` to Steam as a non-Steam game.
+
+### Windows PC
+
+1. Download
+   [`FramePlayerX-Setup.exe`](https://github.com/remotesojourner/frameplayerx/releases/latest/download/FramePlayerX-Setup.exe)
+   and run it. If Windows says that it protected your PC, press **More info**,
+   then **Run anyway**.
+2. Start FramePlayerX from the Start menu, and connect the headset to the PC with
+   Steam Link.
+
+The player starts SteamVR if it isn't running, and waits until the headset is
+connected. [On a PC](#on-a-pc) has the rest.
+
+### Linux PC
+
+1. Check your [graphics driver](#graphics-drivers-on-linux).
+2. Run this in a terminal. It installs FramePlayerX in your home folder, under
+   `.local/opt`, and adds it to the app menu:
+
+   ```
+   curl -fsSL https://frameplayerx.org.uk/install.sh | bash
+   ```
+
+3. Start FramePlayerX from the app menu, and connect the headset to the PC with
+   Steam Link.
+
+The player starts SteamVR if it isn't running, and waits until the headset is
+connected. [On a PC](#on-a-pc) has the rest.
+
+### PC without installing
+
+Download the `-windows.zip` or `-linux.zip` file from the
+[latest release](https://github.com/remotesojourner/frameplayerx/releases/latest)
+and unzip it. Put the `frameplayerx` folder where it can stay, but not in Program
+Files, where the app can't update itself, nor in `%LOCALAPPDATA%` or
+`~/.local/share`, which have a `frameplayerx` folder for your library.
+
+Then run `frameplayerx.exe` or `./frameplayerx.sh` in it. To open a video
+straight away, drop it on `frameplayerx.exe`, or add its path or address after
+`./frameplayerx.sh`.
 
 ## Updating
 
@@ -192,6 +238,17 @@ If you installed with Frame Control, remove the app there instead, under
 
 Delete the `frameplayerx` and `frameplayerx.old` folders in your home folder,
 and remove FramePlayerX from the Steam library.
+
+### Uninstall the PC version
+
+- **On Windows:** remove FramePlayerX under **Settings › Apps › Installed apps**.
+- **On Linux:** run
+  `curl -fsSL https://frameplayerx.org.uk/install.sh | bash -s -- --remove`.
+- **Without having installed it:** delete the `frameplayerx` and
+  `frameplayerx.old` folders where you put them.
+
+The first two ask whether to delete your settings, watch history and downloads
+too.
 
 ### Delete your settings and history
 
@@ -1664,6 +1721,76 @@ they are set up for it:
 `~/.config/frameplayerx/sources.json`. It also limits the version Automatic
 picks.
 
+## On a PC
+
+The PC version runs on a PC with Windows or Linux and streams to the headset
+through Steam Link. The PC does the work, so it suits videos too demanding for
+the headset, videos on the PC itself, and sound through a receiver or speakers.
+
+How to install it is under [Windows PC](#windows-pc) and [Linux PC](#linux-pc),
+and how to remove it under [Uninstall the PC version](#uninstall-the-pc-version).
+
+### Two graphics chips
+
+With two graphics chips, as many laptops have, the player first asks which one
+to use. Pick it from the list and press **Start**. Your last pick is there
+next time, and the graphics card before you ever picked. The chip in the
+processor is slower: 8K videos may not play smoothly on it. SteamVR runs on the
+same chip when the player starts it, and on the graphics card otherwise. While
+SteamVR is open you aren't asked, so close it to pick another.
+
+### Graphics drivers on Linux
+
+The graphics card decodes H.264, HEVC and AV1 when its driver can:
+
+- **NVIDIA**: install NVIDIA's own driver. Nouveau won't do.
+- **AMD**: RX 7000 series, Radeon 700M or newer, with Mesa 25.3 or later. Fedora
+  leaves H.264 and HEVC out of its Mesa. Turn on
+  [RPM Fusion](https://rpmfusion.org/Configuration), then run
+  `sudo dnf swap mesa-vulkan-drivers mesa-vulkan-drivers-freeworld`.
+
+The processor decodes everything else, VP9 included. It keeps up with 4K, but 8K
+may be too much for it. The
+[performance overlay](#a-video-stutters) says which one decodes a video.
+
+### The window on the PC
+
+While the player runs, a small window is open on the PC. Close it to quit.
+
+While that window is in front and you wear the headset, the PC's keyboard and
+mouse control the player, with the same [shortcuts](#bluetooth-and-usb-devices).
+Press `Alt + Tab` or take the headset off to use them for something else. On
+Linux, click in the window first, so that it gets the mouse.
+
+A gamepad works whichever window is in front. On Windows only Xbox ones do. For
+another make, add `frameplayerx.exe` to your Steam library as a non-Steam game
+and start it from there, so that Steam passes the gamepad on.
+
+### What's different on a PC
+
+- **On this device** has your home folder and the PC's drives.
+- **Hardware decoding** is your graphics card's. On Windows recent ones take
+  H.264, HEVC, AV1 and VP9, and many also MPEG-2 and VC-1.
+- **Sound** plays through the device your PC uses, or the one you pick under
+  **Audio device**. On Windows a receiver or speakers set up for 5.1 or 7.1 get
+  the video's own channels, with nothing mixed down.
+- **Refresh rate** isn't among the display settings: set it in SteamVR on the PC,
+  under **Settings › Video**. SteamVR's default is 90 Hz, and 120 Hz shows 24, 30
+  and 60 fps videos evenly.
+- **Remote control** and **Casting**: the first time you turn one on, Windows
+  asks whether FramePlayerX may use your network. Allow it, or phones can't reach
+  the player. Your phone needs the PC's network, not the headset's.
+- **Typing** Chinese and Japanese with the on-screen keyboard isn't possible on
+  Windows yet. On Linux it needs `ibus-pinyin` or `ibus-anthy`.
+- **Chinese, Japanese and Korean text** on Linux needs the Noto Sans CJK fonts.
+  Fedora's own show thin letters. For normal ones run
+  `sudo dnf install google-noto-sans-cjk-fonts`.
+
+On Windows, settings and sources are in `%APPDATA%\frameplayerx`, and watch
+history, downloads, thumbnails and the log in `%LOCALAPPDATA%\frameplayerx`. On
+Linux they are in the same folders as on the headset. The headset's own copy of
+the app has its own.
+
 ## Haptics
 
 Haptics are off until you turn on **Settings › General › Haptic devices**. Add
@@ -1702,7 +1829,8 @@ needs no pairing. Both only answer devices on your local network.
 Phone and computer apps that cast to DLNA devices can play a video in the
 headset, as they would on a TV.
 
-1. Turn on **Settings › Remote control › Casting to this headset**.
+1. Turn on **Settings › Remote control › Casting to this headset** (**Casting to
+   this PC** in the PC version).
 2. Further down the page, press **Make discoverable**. Apps can then find the
    headset for 2 minutes.
 3. In your app, cast a video and choose **FramePlayerX** from the list of
@@ -1791,11 +1919,18 @@ and you can move it with the grip. Amber marks trouble.
 
 - **"Is SteamVR running?"** Start FramePlayerX from the Steam library, not from
   a desktop terminal.
+- **"Waiting for your headset"**, in the window on a PC: open Steam Link on the
+  headset and connect it to that PC.
+- **"Check that SteamVR is installed…"**, on a PC: SteamVR didn't start, or
+  another program is set to run VR apps in its place. Start SteamVR by itself to
+  see whether it works, and make it the current OpenXR runtime in its settings.
 - **"… has signed this headset out"** Jellyfin ended your Quick Connect
   sign-in, as when your password changes. Edit the source with the pencil under
   **Sources**, press *Clear* next to Quick Connect, then *Get pairing code*.
 
 ### Where files are kept
+
+On Windows [they are elsewhere](#whats-different-on-a-pc).
 
 | File | What it is |
 |---|---|

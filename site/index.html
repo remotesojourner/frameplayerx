@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FramePlayerX: a VR video player for the Steam Frame</title>
-  <meta name="description" content="A free, open source VR video player for the Valve Steam Frame. Flat, 180°, 360° and fisheye video in 2D or 3D, from the headset or your media server.">
+  <meta name="description" content="A free, open source VR video player for the Valve Steam Frame, standalone or on a PC through SteamVR. Flat, 180°, 360° and fisheye video in 2D or 3D.">
   <meta name="theme-color" content="#0a0c16">
   <link rel="canonical" href="https://frameplayerx.org.uk/">
   <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
@@ -61,7 +61,7 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <h1 id="hero-title">A VR video player for the Steam Frame</h1>
-          <p class="lead">Flat, 180°, 360° and fisheye video, in 2D or 3D, from the headset, a microSD card, a USB drive or your media server.</p>
+          <p class="lead">Flat, 180°, 360° and fisheye video, in 2D or 3D, from the headset, a microSD card, a USB drive or your media server. It runs standalone on the headset, or on your PC through SteamVR.</p>
           <div class="actions">
             <a class="btn btn-primary" href="/install">
               Install
@@ -77,7 +77,7 @@
         </div>
         <div class="hero-shot">
           <div class="film">
-            <video id="film" width="1920" height="1080" poster="/media/film.webp" preload="none" controls playsinline aria-label="A 54-second film of FramePlayerX, with music and no speech: a 360° ride through the Alps picked in the library, four cinemas, the sources and formats it plays, and 8K video">
+            <video id="film" width="1920" height="1080" poster="/media/film.webp" preload="none" controls playsinline aria-label="A 59-second film of FramePlayerX, with music and no speech: a 360° ride through the Alps picked in the library, four cinemas, the sources and formats it plays, 8K video, and the player running on the headset or from a PC">
               <source src="/media/film.mp4" type="video/mp4">
             </video>
             <button id="film-play" class="film-play" type="button" aria-label="Play the film" hidden><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6 3.8v12.4a.8.8 0 0 0 1.2.7l10-6.2a.8.8 0 0 0 0-1.4l-10-6.2A.8.8 0 0 0 6 3.8z"/></svg></button>
@@ -164,17 +164,44 @@
       </div>
     </section>
 
-    <section class="section band" aria-labelledby="start-title">
+    <section class="section band" aria-labelledby="pc-title">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="pc-title">On your PC too</h2>
+          <p>The PC version looks and works the same in the headset, but the PC does the work, and SteamVR streams the picture through Steam Link.</p>
+        </div>
+        <figure class="wide whole">
+          <img src="/media/pc.webp" alt="A PC screen and a VR headset showing the same ride through the Alps, with light running from the PC to the headset" width="1650" height="640" loading="lazy" decoding="async">
+        </figure>
+        <div class="ruled">
+          <div>
+            <h3>Your graphics card</h3>
+            <p>It decodes and draws the video, for those too demanding for the headset.</p>
+          </div>
+          <div>
+            <h3>Videos on the PC</h3>
+            <p>Play from its folders and drives, and from the same shares and media servers as on the headset.</p>
+          </div>
+          <div>
+            <h3>Windows and Linux</h3>
+            <p>You need SteamVR, with Windows 10 or 11 or a 64-bit Linux. <a href="/install#pc-title">Install it on a PC</a></p>
+          </div>
+        </div>
+        <p class="more"><a href="/features#pc-title">More about the PC version</a></p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="start-title">
       <div class="wrap">
         <h2 id="start-title">Get started</h2>
         <div class="ruled">
           <div>
             <h3>1. Install</h3>
-            <p>On the headset in Desktop Mode, with no PC needed, or from a PC. <a href="/install">How to install</a></p>
+            <p>On the headset in Desktop Mode, with no PC needed, from a PC, or on the PC itself. <a href="/install">How to install</a></p>
           </div>
           <div>
             <h3>2. Add your videos</h3>
-            <p>A folder on the headset or a card, a network share or your media server, under Sources › Add source. <a href="/guide/sources">Sources in the guide</a></p>
+            <p>A folder on the headset, a card or your PC, a network share or your media server, under Sources › Add source. <a href="/guide/sources">Sources in the guide</a></p>
           </div>
           <div>
             <h3>3. Press play</h3>
@@ -184,7 +211,7 @@
       </div>
     </section>
 
-    <section id="help" class="section" aria-labelledby="help-title">
+    <section id="help" class="section band" aria-labelledby="help-title">
       <div class="wrap">
         <h2 id="help-title">Help and contact</h2>
         <div class="ruled">

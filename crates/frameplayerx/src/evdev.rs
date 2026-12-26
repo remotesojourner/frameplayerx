@@ -1,4 +1,5 @@
-//! Keyboard, mouse and gamepad input on Linux via `/dev/input/event*`.
+//! Keyboard, mouse and gamepad input on Linux via `/dev/input/event*`; on a
+//! PC only gamepads, the rest coming from the app's window ([`crate::pc`]).
 //!
 //! FramePlayerX runs directly against OpenXR without a desktop window, so
 //! Bluetooth and USB keyboards, mice, trackpads, media remotes and gamepads are
@@ -9,8 +10,12 @@
 //! keys/buttons are released so SteamVR overlay input never leaks into the
 //! player.
 
+// What only Linux has is still built and tested on Windows.
+#![cfg_attr(windows, allow(dead_code))]
+
 use crate::gamepad::{self, PadChange, PadNames};
 use crate::km_bindings::{InputBind, KeyCode, Modifiers, MouseBtn};
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 
 /// Mouse buttons reported by `evdev`, including left click.
@@ -380,7 +385,7 @@ mod linux {
         options: *const c_char,
     }
 
-    struct XkbTranslator {
+    pub struct XkbTranslator {
         _lib: libloading::Library,
         ctx: *mut c_void,
         keymap: *mut c_void,
@@ -390,6 +395,8 @@ mod linux {
         state_unref: unsafe extern "C" fn(*mut c_void),
         state_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
         state_update_key: unsafe extern "C" fn(*mut c_void, u32, u32) -> u32,
+        #[cfg(target_arch = "x86_64")]
+        state_update_mask: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32) -> u32,
         state_key_get_utf8: unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
         state_key_get_one_sym: unsafe extern "C" fn(*mut c_void, u32) -> u32,
         compose: Option<Compose>,
@@ -438,6 +445,50 @@ mod linux {
         }
 
         fn with_layout(layout: &str, variant: &str, locale: &str) -> Option<Self> {
+            let c_layout = CString::new(layout).ok();
+            let c_variant = CString::new(variant).ok();
+            let names = XkbRuleNames {
+                rules: std::ptr::null(),
+                model: std::ptr::null(),
+                layout: c_layout.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                variant: c_variant.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                options: std::ptr::null(),
+            };
+            Self::with_keymap(locale, |lib, ctx| {
+                // SAFETY: a stable C ABI symbol, called with a valid context
+                // and names that outlive the call.
+                unsafe {
+                    let keymap_new: unsafe extern "C" fn(
+                        *mut c_void,
+                        *const XkbRuleNames,
+                        u32,
+                    ) -> *mut c_void = *lib.get(b"xkb_keymap_new_from_names\0").ok()?;
+                    Some(keymap_new(ctx, &names, 0))
+                }
+            })
+        }
+
+        /// With the layout the desktop uses now, else as [`Self::new`].
+        #[cfg(target_arch = "x86_64")]
+        pub fn of_the_screen() -> Option<Self> {
+            Self::with_keymap(&compose_locale(), |_, ctx| x_servers_keymap(ctx)).or_else(Self::new)
+        }
+
+        /// What a key types with the X server's modifiers and layout group
+        /// held.
+        #[cfg(target_arch = "x86_64")]
+        pub fn text(&mut self, evdev_code: u16, mods: u16, group: u16) -> Option<String> {
+            // SAFETY: `self.state` is a valid `xkb_state`.
+            unsafe {
+                (self.state_update_mask)(self.state, mods.into(), 0, 0, 0, 0, group.into());
+            }
+            self.typed(u32::from(evdev_code) + 8)
+        }
+
+        fn with_keymap(
+            locale: &str,
+            make: impl FnOnce(&libloading::Library, *mut c_void) -> Option<*mut c_void>,
+        ) -> Option<Self> {
             // SAFETY: loading the system's shared `libxkbcommon.so.0` and
             // looking up its stable C ABI symbols.
             unsafe {
@@ -446,11 +497,6 @@ mod linux {
                     *lib.get(b"xkb_context_new\0").ok()?;
                 let context_unref: unsafe extern "C" fn(*mut c_void) =
                     *lib.get(b"xkb_context_unref\0").ok()?;
-                let keymap_new: unsafe extern "C" fn(
-                    *mut c_void,
-                    *const XkbRuleNames,
-                    u32,
-                ) -> *mut c_void = *lib.get(b"xkb_keymap_new_from_names\0").ok()?;
                 let keymap_unref: unsafe extern "C" fn(*mut c_void) =
                     *lib.get(b"xkb_keymap_unref\0").ok()?;
                 let state_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
@@ -459,6 +505,8 @@ mod linux {
                     *lib.get(b"xkb_state_unref\0").ok()?;
                 let state_update_key: unsafe extern "C" fn(*mut c_void, u32, u32) -> u32 =
                     *lib.get(b"xkb_state_update_key\0").ok()?;
+                #[cfg(target_arch = "x86_64")]
+                let state_update_mask = *lib.get(b"xkb_state_update_mask\0").ok()?;
                 let state_key_get_utf8: unsafe extern "C" fn(
                     *mut c_void,
                     u32,
@@ -472,16 +520,7 @@ mod linux {
                 if ctx.is_null() {
                     return None;
                 }
-                let c_layout = CString::new(layout).ok();
-                let c_variant = CString::new(variant).ok();
-                let names = XkbRuleNames {
-                    rules: std::ptr::null(),
-                    model: std::ptr::null(),
-                    layout: c_layout.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                    variant: c_variant.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                    options: std::ptr::null(),
-                };
-                let keymap = keymap_new(ctx, &names, 0);
+                let keymap = make(&lib, ctx).unwrap_or(std::ptr::null_mut());
                 if keymap.is_null() {
                     context_unref(ctx);
                     return None;
@@ -503,6 +542,8 @@ mod linux {
                     state_unref,
                     state_new,
                     state_update_key,
+                    #[cfg(target_arch = "x86_64")]
+                    state_update_mask,
                     state_key_get_utf8,
                     state_key_get_one_sym,
                     compose,
@@ -570,6 +611,62 @@ mod linux {
             }
             // SAFETY: `self.state` is valid; `utf8` passes its buffer.
             utf8(|buf, len| unsafe { (self.state_key_get_utf8)(self.state, xkb_key, buf, len) })
+        }
+    }
+
+    /// The X server's keymap for the context `ctx`, null if it gives none.
+    #[cfg(target_arch = "x86_64")]
+    fn x_servers_keymap(ctx: *mut c_void) -> Option<*mut c_void> {
+        type Connection = *mut c_void;
+        // SAFETY: stable C ABI symbols of the system's libraries, called with
+        // a connection of our own that is closed after the last use.
+        unsafe {
+            let xcb = libloading::Library::new("libxcb.so.1").ok()?;
+            let x11 = libloading::Library::new("libxkbcommon-x11.so.0").ok()?;
+            let connect: unsafe extern "C" fn(*const c_char, *mut c_int) -> Connection =
+                *xcb.get(b"xcb_connect\0").ok()?;
+            let has_error: unsafe extern "C" fn(Connection) -> c_int =
+                *xcb.get(b"xcb_connection_has_error\0").ok()?;
+            let disconnect: unsafe extern "C" fn(Connection) =
+                *xcb.get(b"xcb_disconnect\0").ok()?;
+            let set_up: unsafe extern "C" fn(
+                Connection,
+                u16,
+                u16,
+                c_int,
+                *mut u16,
+                *mut u16,
+                *mut u8,
+                *mut u8,
+            ) -> c_int = *x11.get(b"xkb_x11_setup_xkb_extension\0").ok()?;
+            let keyboard: unsafe extern "C" fn(Connection) -> i32 =
+                *x11.get(b"xkb_x11_get_core_keyboard_device_id\0").ok()?;
+            let keymap_new: unsafe extern "C" fn(
+                *mut c_void,
+                Connection,
+                i32,
+                c_int,
+            ) -> *mut c_void = *x11.get(b"xkb_x11_keymap_new_from_device\0").ok()?;
+
+            let none = std::ptr::null_mut;
+            let conn = connect(std::ptr::null(), std::ptr::null_mut());
+            let ready = has_error(conn) == 0
+                && set_up(
+                    conn,
+                    1,
+                    0,
+                    0,
+                    none(),
+                    none(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) == 1;
+            let device = if ready { keyboard(conn) } else { -1 };
+            let keymap = (device >= 0).then(|| keymap_new(ctx, conn, device, 0));
+            disconnect(conn);
+            // The keymap may point into it.
+            std::mem::forget(x11);
+            keymap
         }
     }
 
@@ -738,6 +835,8 @@ mod linux {
         was_focused: bool,
         caps_lock: bool,
         xkb: Option<XkbTranslator>,
+        /// Leave keyboards and mice alone.
+        only_gamepads: bool,
         debug: bool,
         warned_eacces: bool,
     }
@@ -761,6 +860,16 @@ mod linux {
 
     impl EvdevReader {
         pub fn new() -> Self {
+            Self::reading(false)
+        }
+
+        /// One that reads gamepads only.
+        #[cfg(target_arch = "x86_64")]
+        pub fn gamepads() -> Self {
+            Self::reading(true)
+        }
+
+        fn reading(only_gamepads: bool) -> Self {
             // SAFETY: `inotify_init1` with `IN_NONBLOCK | IN_CLOEXEC` has no
             // preconditions; `/dev/input` is a valid NUL-terminated path.
             let inotify_fd = unsafe {
@@ -781,7 +890,8 @@ mod linux {
                 rescan_at: None,
                 was_focused: true,
                 caps_lock: false,
-                xkb: XkbTranslator::new(),
+                xkb: (!only_gamepads).then(XkbTranslator::new).flatten(),
+                only_gamepads,
                 debug,
                 warned_eacces: false,
             };
@@ -889,7 +999,7 @@ mod linux {
                     &read("capabilities/abs"),
                     &read("properties"),
                 );
-                if !caps.relevant() {
+                if !caps.relevant() || self.only_gamepads && !caps.gamepad {
                     continue;
                 }
                 let mut pad_info = caps.gamepad.then(|| {
@@ -1397,27 +1507,17 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
 pub use linux::EvdevReader;
 
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-pub struct EvdevReader;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use {
+    crate::linux::EvdevReader,
+    linux::{EvdevReader as Devices, XkbTranslator},
+};
 
-#[cfg(not(target_os = "linux"))]
-impl EvdevReader {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn status(&self) -> DeviceStatus {
-        DeviceStatus::default()
-    }
-
-    pub fn poll(&mut self, _focused: bool) -> Vec<KmEvent> {
-        Vec::new()
-    }
-}
+#[cfg(windows)]
+pub use crate::pc::input::Reader as EvdevReader;
 
 #[cfg(test)]
 mod tests {

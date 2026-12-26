@@ -253,6 +253,8 @@ EOF
 )
 
 cargo build -p frameplayerx
+# As the headset shows it, not the PC version.
+export FRAMEPLAYERX_HEADSET=1
 app="${CARGO_TARGET_DIR:-target}/debug/frameplayerx"
 
 # preview SIZE: runs the script on standard input.

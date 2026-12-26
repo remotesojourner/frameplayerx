@@ -79,27 +79,31 @@ pub fn subhead() -> TextStyle {
 }
 
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 
-/// Noto Sans CJK, regular and bold, for Chinese, Japanese and Korean text:
-/// none is built in, as SteamOS ships it. Read once, for every panel.
+/// A font's bytes, and the face in them.
+type Face = (&'static [u8], u32);
+
+/// Fonts for Chinese, Japanese and Korean text, regular and bold: none is
+/// built in, as SteamOS ships Noto Sans CJK and Windows has its own. Read
+/// once, for every panel.
 struct Cjk {
-    regular: &'static [u8],
-    bold: &'static [u8],
-    /// The faces, in each file, of Japanese and of Simplified and
-    /// Traditional Chinese.
-    japanese: u32,
-    simplified: u32,
-    traditional: u32,
+    japanese: [Face; 2],
+    simplified: [Face; 2],
+    traditional: [Face; 2],
+    /// Where the others don't have it.
+    korean: Option<[Face; 2]>,
 }
 
 static CJK: std::sync::LazyLock<Option<Cjk>> = std::sync::LazyLock::new(|| {
     let cjk = load_cjk();
     if cjk.is_none() {
-        log::info!("no Noto Sans CJK font: Chinese, Japanese and Korean text shows as boxes");
+        log::info!("no CJK font: Chinese, Japanese and Korean text shows as boxes");
     }
     cjk
 });
 
+#[cfg(not(windows))]
 fn load_cjk() -> Option<Cjk> {
     // fontconfig's file and face for a family, when it has that family.
     let find = |pattern: &str| {
@@ -110,9 +114,12 @@ fn load_cjk() -> Option<Cjk> {
         let text = String::from_utf8(out.stdout).ok()?;
         let mut lines = text.lines();
         let (file, index, family) = (lines.next()?, lines.next()?, lines.next()?);
+        // The higher bits pick a weight of a variable font, such as Fedora's,
+        // which egui can't: it draws the font's own, a thin one.
+        let index = index.parse::<u32>().ok().map(|i| i & 0xffff);
         family
             .starts_with("Noto Sans CJK")
-            .then(|| (file.to_string(), index.parse::<u32>().ok()))
+            .then(|| (file.to_string(), index))
     };
     let (regular, japanese) = find("Noto Sans CJK JP")?;
     let (_, simplified) = find("Noto Sans CJK SC")?;
@@ -122,16 +129,32 @@ fn load_cjk() -> Option<Cjk> {
         Some(Box::leak(std::fs::read(path).ok()?.into_boxed_slice()))
     };
     let regular_bytes = read(&regular)?;
+    let bold_bytes = if bold == regular {
+        regular_bytes
+    } else {
+        read(&bold).unwrap_or(regular_bytes)
+    };
+    let faces = |index: Option<u32>| [regular_bytes, bold_bytes].map(|b| (b, index.unwrap_or(0)));
     Some(Cjk {
-        bold: if bold == regular {
-            regular_bytes
-        } else {
-            read(&bold).unwrap_or(regular_bytes)
-        },
-        regular: regular_bytes,
-        japanese: japanese.unwrap_or(0),
-        simplified: simplified.unwrap_or(0),
-        traditional: traditional.unwrap_or(0),
+        japanese: faces(japanese),
+        simplified: faces(simplified),
+        traditional: faces(traditional),
+        korean: None,
+    })
+}
+
+#[cfg(windows)]
+fn load_cjk() -> Option<Cjk> {
+    let find = |family: &str, regular: &str, bold: &str| {
+        let regular = crate::win::fonts::face(regular, family)?;
+        let bold = crate::win::fonts::face(bold, family).unwrap_or(regular);
+        Some([regular, bold])
+    };
+    Some(Cjk {
+        japanese: find("Yu Gothic UI", "YuGothM.ttc", "YuGothB.ttc")?,
+        simplified: find("Microsoft YaHei UI", "msyh.ttc", "msyhbd.ttc")?,
+        traditional: find("Microsoft JhengHei UI", "msjh.ttc", "msjhbd.ttc")?,
+        korean: find("Malgun Gothic", "malgun.ttf", "malgunbd.ttf"),
     })
 }
 
@@ -147,10 +170,7 @@ fn fonts() -> FontDefinitions {
         "inter-medium",
         include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
     );
-    add(
-        "inter-semibold",
-        include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
-    );
+    add("inter-semibold", INTER_SEMIBOLD);
     add(
         "inter-bold",
         include_bytes!("../../assets/fonts/Inter-Bold.ttf"),
@@ -167,22 +187,23 @@ fn fonts() -> FontDefinitions {
     // characters Chinese and Japanese share.
     let mut cjk_names: [Vec<String>; 2] = Default::default();
     if let Some(c) = CJK.as_ref() {
-        let faces = match crate::i18n::current() {
+        let first = match crate::i18n::current() {
             "zh-CN" => [("sc", c.simplified), ("jp", c.japanese)],
             "zh-TW" => [("tc", c.traditional), ("jp", c.japanese)],
             _ => [("jp", c.japanese), ("sc", c.simplified)],
         };
-        for (weight, (bytes, names)) in [c.regular, c.bold]
-            .into_iter()
-            .zip(&mut cjk_names)
-            .enumerate()
-        {
-            for (form, index) in faces {
+        for (form, faces) in first.into_iter().chain(c.korean.map(|k| ("ko", k))) {
+            for (weight, (bytes, index)) in faces.into_iter().enumerate() {
                 let name = format!("cjk-{form}-{weight}");
+                // egui panics on one it can't read.
+                if let Err(e) = ab_glyph::FontRef::try_from_slice_and_index(bytes, index) {
+                    log::warn!("font {name}: {e}");
+                    continue;
+                }
                 let mut data = FontData::from_static(bytes);
                 data.index = index;
                 defs.font_data.insert(name.clone(), Arc::new(data));
-                names.push(name);
+                cjk_names[weight].push(name);
             }
         }
     }

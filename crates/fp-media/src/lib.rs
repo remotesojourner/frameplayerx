@@ -3,10 +3,12 @@
 //! - `io`: FFmpeg reads through [`fp_core::ByteSource`], so all network
 //!   access stays in Rust.
 //! - [`info`]: stream inspection, including spherical/stereo metadata and HDR.
-//! - `decode`: video (hardware V4L2 first, software fallback), audio and
+//! - `decode`: video (in hardware first, software fallback), audio and
 //!   subtitle decoders.
 //! - `v4l2`: the native V4L2 stateful decoder for H.264/HEVC (10-bit HEVC as
 //!   Q10C), with the Steam Frame's admission-check workaround.
+//! - `gpu`: hardware decoding on a PC, with `vulkan`, on the renderer's own
+//!   device, or on Windows `d3d11`, its pictures shared with Vulkan.
 //! - `mvc`: 3D Blu-ray video (H.264 MVC) on a plain H.264 decoder;
 //! - `frame_seq`: frame sequential 3D, its eyes paired into one picture;
 //!   `second_view`: its second view read from transport streams.
@@ -22,16 +24,21 @@ pub mod audio;
 pub mod bench;
 pub(crate) mod bluray;
 pub mod clock;
+#[cfg(windows)]
+pub(crate) mod d3d11;
 pub(crate) mod decode;
 pub(crate) mod deinterlace;
 pub mod dovi;
 pub mod frame;
 pub(crate) mod frame_seq;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod gpu;
 pub mod info;
 pub(crate) mod input;
 pub(crate) mod io;
 pub(crate) mod mv_hevc;
 pub(crate) mod mvc;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod nal;
 pub mod player;
 pub(crate) mod second_view;
@@ -41,8 +48,13 @@ pub mod thumb;
 #[cfg(test)]
 pub(crate) mod ts_fixture;
 pub(crate) mod unlisted_keys;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod v4l2;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod vulkan;
 
+#[cfg(windows)]
+pub use d3d11::set_decoder_gpu;
 pub use decode::{
     HwDecode, av1_hardware, hardware_sessions, hevc_10bit_hardware, set_hevc_10bit_hardware,
     set_shared_frames, shared_frames,
@@ -52,6 +64,8 @@ pub use info::{MediaInfo, StreamInfo, StreamKind};
 pub use player::{LastJump, Player, PlayerConfig, PlayerState, Restart, Stats, Timeline, Tracks};
 pub use subtitle::Cue;
 pub use v4l2::free_steam_browser_decoder;
+#[cfg(target_arch = "x86_64")]
+pub use vulkan::{RendererDevice, set_decoder_device};
 
 use fp_ffmpeg_sys as ff;
 

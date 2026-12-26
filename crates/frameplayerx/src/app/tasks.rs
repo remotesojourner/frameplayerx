@@ -432,23 +432,14 @@ impl App {
     }
 
     /// Opens `address` in Steam's browser, which shows over the app: the
-    /// headset has no other browser to hand it to.
+    /// headset has no other browser to hand it to. A PC has its own.
     pub(super) fn open_web_page(&mut self, address: &str) {
         if !address.starts_with("https://") || address.chars().any(char::is_control) {
             return;
         }
-        let url = format!("steam://openurl/{address}");
+        let address = address.to_string();
         self.jobs.spawn("open-web-page", move || {
-            let r = std::process::Command::new("steam")
-                .arg(&url)
-                .status()
-                .map_err(|e| e.to_string())
-                .and_then(|s| {
-                    s.success()
-                        .then_some(())
-                        .ok_or_else(|| format!("steam: {s}"))
-                });
-            Job::WebPageOpened(r)
+            Job::WebPageOpened(show_web_page(&address))
         });
     }
 
@@ -498,6 +489,10 @@ impl App {
             total: u.artifact.size,
         };
         self.jobs.spawn("update-install", move || {
+            let install = match updatable_dir() {
+                Ok(install) => install,
+                Err(why) => return Job::Update(UpdateStatus::Failed(why)),
+            };
             let dir = updates_dir();
             let cancel = AtomicBool::new(false);
             let mut last = Instant::now();
@@ -519,7 +514,6 @@ impl App {
                     .map_err(|e| e.to_string())
                 })
                 .and_then(|zip| {
-                    let install = fp_updater::current_install_dir().map_err(|e| e.to_string())?;
                     fp_updater::install::install_expecting(&zip, &install, &u.version)
                         .map_err(|e| e.to_string())
                 });
@@ -1262,11 +1256,8 @@ impl App {
             .collect();
         self.mounts = now;
         if let Some(m) = added.first() {
-            let name = m
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            log::info!("drive mounted: {}", m.display());
+            let name = m.name();
+            log::info!("drive mounted: {}", m.mount.display());
             self.ui.toast(tr!("drive-found", name = name.as_str()));
             self.scan_libraries(|l| l.card.is_some(), false, false);
         } else {
@@ -1570,6 +1561,25 @@ fn updates_dir() -> std::path::PathBuf {
     fp_core::dirs::data_dir().join("updates")
 }
 
+/// The app's folder, unless it was unpacked where the app keeps its library:
+/// an update would move that aside with the version before, and the next one
+/// delete it. On Windows updates move single files.
+fn updatable_dir() -> Result<std::path::PathBuf, String> {
+    use fp_core::dirs::{cache_dir, config_dir, data_dir};
+    let install = fp_updater::current_install_dir().map_err(|e| e.to_string())?;
+    if !cfg!(windows) && is_one_of(&install, &[config_dir(), data_dir(), cache_dir()]) {
+        let folder = install.display().to_string();
+        return Err(tr!("settings-update-in-library", folder = folder));
+    }
+    Ok(install)
+}
+
+/// Whether `dir` is one of `others`, by whatever path.
+fn is_one_of(dir: &std::path::Path, others: &[std::path::PathBuf]) -> bool {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    others.iter().any(|other| real(other) == real(dir))
+}
+
 /// Why an update check couldn't be made: GitHub turned away this network,
 /// until the local time it said.
 fn rate_limited(until: Option<u64>) -> String {
@@ -1584,9 +1594,65 @@ fn rate_limited(until: Option<u64>) -> String {
     }
 }
 
+#[cfg(not(windows))]
+fn show_web_page(address: &str) -> Result<(), String> {
+    use std::process::Command;
+    let mut open = if fp_core::on_a_pc() {
+        let mut open = Command::new("xdg-open");
+        // The library path is the launcher's, for our own libraries.
+        open.arg(address)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("LD_PRELOAD");
+        open
+    } else {
+        let mut steam = Command::new("steam");
+        steam.arg(format!("steam://openurl/{address}"));
+        steam
+    };
+    let status = open.status().map_err(|e| e.to_string())?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("{:?}: {status}", open.get_program()))
+}
+
+#[cfg(windows)]
+fn show_web_page(address: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let address: Vec<u16> = address.encode_utf16().chain([0]).collect();
+    // SAFETY: NUL-terminated text; the rest may be null.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            windows_sys::w!("open"),
+            address.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Above 32 means it worked; below, what went wrong.
+    (r > 32)
+        .then_some(())
+        .ok_or_else(|| std::io::Error::last_os_error().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_librarys_folder_is_known_by_whatever_path() {
+        let dir = std::env::temp_dir().join(format!("fp-own-folder-{}", std::process::id()));
+        let library = dir.join("frameplayerx");
+        std::fs::create_dir_all(&library).unwrap();
+        let own = [dir.join("missing"), library.clone()];
+        assert!(is_one_of(&library, &own));
+        assert!(is_one_of(&library.join("..").join("frameplayerx"), &own));
+        assert!(!is_one_of(&dir, &own));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_rate_limit_says_when_it_ends_by_the_headsets_clock() {

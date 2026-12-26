@@ -23,7 +23,7 @@ using the app, see the [user guide](USER-GUIDE.md).
 ### Requirements
 
 - **Linux** (Ubuntu or Debian), or **Windows with Ubuntu under WSL2**. The
-  workspace doesn't build on Windows itself.
+  [PC version](#the-pc-version) is built on Windows itself.
 - **Rust** through rustup, which installs the version in `rust-toolchain.toml`
   with clippy, rustfmt and the ARM64 target.
 - **The tools in `tools/requirements.txt`**, from a virtualenv (the file says
@@ -47,9 +47,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 shellcheck packaging/*.sh tools/*.sh tools/frame-desktop-install/*.sh
 ```
 
-CI runs the same checks. Under WSL, keep the build off the Windows drive with
-`export CARGO_TARGET_DIR=~/.cache/frameplayerx-target`, as `tools/local-xr.sh`
-does.
+CI runs the same checks, and lint and tests on Windows as well for
+[the PC version](#the-pc-version). Under WSL, keep the build off the Windows
+drive with `export CARGO_TARGET_DIR=~/.cache/frameplayerx-target`, as
+`tools/local-xr.sh` does.
 
 Two tests are ignored unless asked for, as they touch things outside the
 checkout:
@@ -58,6 +59,77 @@ checkout:
 cargo test -p frameplayerx ime:: -- --include-ignored         # types with the real input methods; Anthy remembers words in ~/.anthy
 cargo test -p frameplayerx clipboard:: -- --include-ignored   # replaces what was copied; under WSL, on the Windows clipboard
 ```
+
+### The PC version
+
+**For Linux**, any build for `x86_64` is the PC version, unless
+`FRAMEPLAYERX_HEADSET=1` is set. Then it stands in for the Frame's
+(`fp_core::on_a_pc()`), as in `tools/local-xr.sh`, `tools/ui-preview.sh` and CI's
+tests. `tools/package-linux.sh` makes its zip, into `dist/`, with zig as for the
+Frame.
+
+**For Windows** it needs Visual Studio's C++ build tools, Python 3 and Git Bash,
+and for the setup program [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7.
+FFmpeg's DLLs are cross-compiled on Linux or in WSL, with MinGW-w64 (`apt
+install mingw-w64`) and the tools above:
+
+```bash
+tools/build-ffmpeg.sh x86_64-windows      # on Linux: into third_party/ffmpeg/x86_64-windows
+```
+
+Then, in Git Bash:
+
+```bash
+export PATH="$PWD/third_party/ffmpeg/x86_64-windows/lib:$PATH"
+cargo test --workspace --exclude frame-probe --exclude frameplayerx-install
+cargo clippy --workspace --exclude frame-probe --all-targets
+cargo run --release -p frameplayerx       # with SteamVR as the OpenXR runtime
+tools/package-windows.sh                  # the setup program and the zip, into dist/
+```
+
+`frame-probe` only runs on a Frame. What only the PC version does is in
+`crates/frameplayerx/src/pc/`, with each system's part in `win/` and `linux/`,
+`fp-media`'s `gpu.rs`, `vulkan.rs` and, for Windows, `d3d11.rs` (hardware
+decoding) and `audio/wasapi.rs` (sound).
+
+- **Decoding with Vulkan**: H.264, HEVC and AV1 on NVIDIA GPUs, and on Linux on
+  AMD's as well. FFmpeg decodes on the renderer's own device, and the scene
+  shader samples the images it decoded into, with nothing copied. The driver
+  needs `VK_KHR_unified_image_layouts`, so that a picture can be drawn while
+  others are decoded from it. Mesa has it for RX 7000 and newer, from 25.3. The
+  two eyes of 3D films and Dolby Vision without a base are copied once on the
+  GPU, into planes of the renderer's own.
+- **Decoding with Direct3D 11**, on Windows: VP9, MPEG-2, VC-1, other makers'
+  GPUs, and what NVIDIA's drivers get wrong with Vulkan: AV1 in eight tiles or
+  more
+  ([Mozilla bug 2084563](https://bugzilla.mozilla.org/show_bug.cgi?id=2084563))
+  and H.264 on the RTX 50 series
+  ([2105037](https://bugzilla.mozilla.org/show_bug.cgi?id=2105037)). A picture
+  is copied on the GPU into two shared textures, one for its brightness and one
+  for its colours, and Vulkan draws those. One texture for both doesn't work:
+  NVIDIA's Vulkan driver looks for the colours in another place than Direct3D
+  puts them.
+- **FFmpeg's Vulkan decoders** are patched (`tools/ffmpeg-vulkan.patch`, which
+  says what for). After changing the patch or FFmpeg, run `cargo test -p
+  fp-render --test decoding`, which compares every picture with software's.
+- **In software**: on Linux, whatever Vulkan doesn't take. On Windows, WMV 9
+  (WMV3), which Direct3D garbles in some files. On both, interlaced video, which
+  is deinterlaced in memory.
+- **The graphics chip**: SteamVR picks one itself and has no setting for it.
+  - On Linux `linux/chips.rs` starts it with only the picked chip's Vulkan
+    driver (`VK_DRIVER_FILES`). Steam can't pass that on, so SteamVR's
+    `vrstartup.sh` is run directly. It then has Steam start its compositor, over
+    the session bus, and must be told the name Steam goes by there
+    (`SRT_LAUNCHER_SERVICE_ALONGSIDE_STEAM`), which is another each time.
+  - On Windows `vrserver.exe` asks for the fastest one when a headset connects.
+    `win/chips.rs` has Windows overrule that with its own choice for a program,
+    the one under **Settings › System › Display › Graphics**. It is put back when
+    the player ends, or at its next start after a crash
+    (`graphics-choices.json` in the library's folder has what was there).
+    Windows knows only a fast chip and one that saves power, and ignores its
+    newer way of naming a certain one (`SpecificAdapter`) for such requests.
+- **Text**: a message `id-pc` in the `.ftl` files takes the place of `id`, for
+  those that speak of the headset, SteamOS or microSD cards.
 
 ### OpenSubtitles key
 
@@ -131,7 +203,9 @@ which sends their changes as pull requests.
 
 - Text goes through `tr!("message-id")`, or `tr!("message-id", name = value)`
   with arguments. Add the message to the English file only, with a comment
-  saying where it shows, and "Short." for a button, chip or tab.
+  saying where it shows, and "Short." for a button, chip or tab. One that
+  isn't true on a PC gets an `id-pc` beside it (see
+  [The PC version](#the-pc-version)).
 - The build checks each `tr!` against the English file: an unknown id, or
   arguments that don't match, doesn't compile.
 - `tr!` without arguments returns a `&'static str`, kept until the language
@@ -261,6 +335,7 @@ Steam can't pass environment variables to an app, so the launcher reads
 | Variable | What it does |
 |---|---|
 | `FRAMEPLAYERX_DEBUG_INPUT=1` | Logs each controller's input when it changes |
+| `FRAMEPLAYERX_HEADSET=1` | Makes a build for a PC act as the Frame's |
 | `FRAMEPLAYERX_V4L2=0` | Turns off the native V4L2 decoder |
 | `FRAMEPLAYERX_V4L2_DEVICE` | The V4L2 device to decode with, instead of the one found |
 | `FRAMEPLAYERX_ZERO_COPY=0` | Copies decoded frames out of the decoder's buffers instead of reading them there, to compare the two |
@@ -452,7 +527,8 @@ RPU into curves and matrices, which are applied:
 
 - in the Q10C conversion for the hardware decoder's frames
   (`shaders/q10c.wgsl` with `dovi.wgsl`);
-- after the upload for software frames (`dovi_planes.wgsl`);
+- after the upload for software frames, and after the copy for hardware frames
+  on a PC (`dovi_planes.wgsl`);
 - on the CPU for thumbnails.
 
 ### Drawing only what changed
@@ -835,9 +911,11 @@ stable tag.
   draft, which the next run of that version replaces.
 - **An alpha stays a draft**, which only people with push access see, and no
   installer offers it. Install its zip by hand, and delete the draft once done.
-- **A release has** the zip, `manifest.json` and its signature,
+- **A release has** the headset's zip and the PC's, `manifest.json`, which
+  offers them as updates, and its signature, the setup program for Windows,
   `frameplayerx.json` for Frame Control, `frameplayerx-install` for each PC,
-  and the Desktop Mode installer with its launchers.
+  and the Desktop Mode installer, which is the Linux PC's as well, with its
+  launchers.
 - **`frameplayerx-install` is rebuilt only when it changed**, else taken from
   CI's cache, so a release doesn't wait for a macOS runner.
 
@@ -936,6 +1014,8 @@ npx --yes wrangler@4.161.0 dev --config tools/crash-relay/wrangler.toml
   `install.sh` and `sitemap.xml`.
 - The pages in `site/` repeat the same header and footer, so change them in
   every page. The guides and the credits take theirs from `site/index.html`.
+- The guides' search box (`site/search.js`) runs in the reader's browser. The
+  build script lists each guide's text for it, in `search.json`.
 - `site/_redirects` sends old addresses to where their content went.
 
 `.github/workflows/cloudflare.yml` deploys changes on `main`. It needs the

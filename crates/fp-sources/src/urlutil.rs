@@ -131,7 +131,7 @@ pub fn last_segment(location: &str) -> String {
     }
     let path = match fp_core::volume::split(location) {
         Some((_, path)) => Some(path),
-        None => location.starts_with('/').then_some(location),
+        None => fp_core::local::is_path(location).then_some(location),
     };
     if let Some(path) = path {
         return path
