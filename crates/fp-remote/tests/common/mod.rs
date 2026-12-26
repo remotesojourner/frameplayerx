@@ -15,6 +15,7 @@ pub fn hub() -> RemoteHub {
         bind_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         deovr_port: 0,
         web_port: 0,
+        cast_port: 0,
         ..RemoteConfig::default()
     })
     .unwrap()

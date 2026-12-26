@@ -304,12 +304,12 @@ impl App {
                 buzz.push((self.pointer.active, 0.15, 10));
             }
             Cmd::Skip(dir) => {
-                self.apply(Action::SeekRelative(60.0 * dir as f64));
                 self.ui.toast(if dir > 0 {
                     tr!("toast-plus-minute")
                 } else {
                     tr!("toast-minus-minute")
                 });
+                self.apply(Action::SeekRelative(60.0 * dir as f64));
                 buzz.push((if dir > 0 { 1 } else { 0 }, 0.2, 14));
             }
             Cmd::Pitch(d) => {

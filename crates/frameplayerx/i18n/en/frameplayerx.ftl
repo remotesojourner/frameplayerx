@@ -270,9 +270,29 @@ settings-vibration-desc = For devices that only vibrate.
 settings-remotes = Remotes
 settings-web-remote = Phone and browser remote
 settings-web-remote-desc = Control playback, find videos and type from your phone.
+# Settings › Remote control: a switch. Other devices send videos to the headset.
+settings-cast = Casting to this headset
+settings-cast-desc = Play videos from phone and computer apps that cast to DLNA devices.
 settings-deovr-remote = DeoVR remote API
 settings-deovr-remote-desc = Port 23554, for DeoVR-compatible apps.
-settings-remotes-local = Both only answer devices on your local network.
+settings-remotes-local = They only answer devices on your local network.
+# Heading over the devices that may cast to the headset.
+settings-cast-heading = Casting
+settings-cast-find = Let apps find this headset
+settings-cast-find-desc = Makes it discoverable for 2 minutes. Apps that have already found it usually don't need this.
+settings-cast-discover = Make discoverable
+# While it is discoverable. $time is a countdown, such as 1:42.
+settings-cast-discoverable = Discoverable for another { $time }. Look for FramePlayerX in your app.
+settings-cast-discover-stop = Stop
+settings-cast-devices = { $count ->
+    [0] No devices allowed yet
+    [one] { $count } device allowed
+   *[other] { $count } devices allowed
+}
+# FramePlayerX is the name to look for in the app that casts.
+settings-cast-devices-desc = In your app's list of devices, choose FramePlayerX. The headset asks about each new device.
+# Short: a button. Devices allowed before are asked about again.
+settings-cast-forget = Forget all
 settings-pair = Pair a phone
 # Short: a button, shown once pairing stopped: a new code to pair with.
 settings-pair-new-code = New pairing code
@@ -494,6 +514,8 @@ player-play = Play
 player-pause = Pause
 # A tooltip: skips ahead.
 player-forward = Forward
+# On a live stream, or one only sent as it plays: a tooltip, and a toast.
+player-no-skipping = This stream can't skip
 player-no-other-videos = No other videos in this list
 player-first-video = First video in this list
 player-last-video = Last video in this list
@@ -1706,6 +1728,13 @@ error-too-large = larger than { $mb } MB
 sources-this-device = This device
 remote-error-deovr = DeoVR remote API: { $error }
 remote-error-web = web remote: { $error }
+remote-error-cast = casting: { $error }
+# Asked over the video or library, above the video's title.
+cast-ask = A new device ({ $address }) wants to play
+cast-ask-allow = Allow
+cast-ask-refuse = Don't allow
+# While a cast video opens slowly.
+cast-waiting = Waiting for the casting app to send { $title }
 # A video format: a fisheye lens and its field of view.
 format-short-fisheye = Fisheye { $fov }°
 error-save-settings = Settings couldn't be saved: { $error }
@@ -1725,6 +1754,8 @@ about-controllers = Controllers
 error-io = I/O error: { $error }
 error-http-status = HTTP { $status } from { $url }
 error-http = request to { $url } failed: { $error }
+error-unreachable = no answer from { $server }. That device may be off or on another network, or a firewall is in the way.
+error-silent = { $server } was reached, but sent no video in { $seconds } seconds. Another video or app may work.
 error-auth = authentication failed for { $server }
 # It isn't tried again, as servers lock an account after a few wrong passwords.
 error-sign-in-refused = { $server } refused the sign-in. FramePlayerX won't try it again by itself, as that could lock the account: correct it under Sources, or open the source to try once more.
@@ -1733,6 +1764,7 @@ error-not-found = not found: { $what }
 error-not-inserted = the microSD card or USB drive it is on is not inserted
 error-invalid-location = invalid location { $location }: { $reason }
 error-parse = cannot parse { $what }: { $error }
+error-protected = the video is copy-protected and only plays in its own app or website
 error-unsupported = not supported: { $what }
 error-smb = SMB error: { $error }
 error-smb-unavailable = SMB unavailable: { $error }

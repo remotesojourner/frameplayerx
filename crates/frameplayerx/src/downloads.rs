@@ -456,9 +456,14 @@ fn stop_for(e: &fp_sources::Error) -> Stop {
     use fp_sources::Error as E;
     let text = crate::ui::errors::source(e);
     match e {
-        E::Io(_) | E::Http { .. } | E::Smb(_) | E::Sftp(_) | E::Nfs(_) | E::NotInserted => {
-            Stop::Again(text)
-        }
+        E::Io(_)
+        | E::Http { .. }
+        | E::Unreachable(_)
+        | E::Silent { .. }
+        | E::Smb(_)
+        | E::Sftp(_)
+        | E::Nfs(_)
+        | E::NotInserted => Stop::Again(text),
         E::HttpStatus { status, .. } if *status >= 500 || *status == 429 => Stop::Again(text),
         _ => Stop::Failed(text),
     }

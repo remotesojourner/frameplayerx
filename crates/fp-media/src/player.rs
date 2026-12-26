@@ -95,6 +95,9 @@ pub struct PlayerConfig {
     /// How to mix the sound; it can be changed while playing with
     /// [`Player::set_sound`].
     pub sound: Sound,
+    /// Stops the video, or its opening, once set. The player sets it too when
+    /// it closes, so it is for one video.
+    pub quit: Option<Arc<AtomicBool>>,
     /// Test hook: run the Annex B bitstream filter even on non-V4L2 software
     /// decoders so tests exercise damaged-stretch skipping without `/dev/video*`.
     #[cfg(test)]
@@ -117,6 +120,7 @@ impl Default for PlayerConfig {
             frame_sequential: None,
             deinterlace: None,
             sound: Sound::default(),
+            quit: None,
             #[cfg(test)]
             check_annexb: false,
         }
@@ -454,7 +458,7 @@ impl Player {
         let started = Instant::now();
         let config = config.for_source(&*src);
         let net = src.net();
-        let quit = Arc::new(AtomicBool::new(false));
+        let quit = config.quit.clone().unwrap_or_default();
         let mut input = Input::open(src, name, quit.clone())?;
         input.set_frame_sequential(config.frame_sequential);
         input.set_deinterlace(config.deinterlace);
@@ -553,7 +557,10 @@ impl Player {
                 .map(|v| v.fps)
                 .filter(|f| *f > 0.0)
                 .unwrap_or(30.0),
-            seekable: config.timeline.as_ref().is_none_or(|t| t.restart.is_some()),
+            seekable: match &config.timeline {
+                Some(t) => t.restart.is_some(),
+                None => input.seekable(),
+            },
         });
 
         let video_dec = video_dec.map(|mut d| {
@@ -1292,7 +1299,15 @@ fn demux_thread(
                 c.subtitle_stream,
             )
         };
+        let playing = [video_index, audio_stream, sub_stream];
+        let read_playing = |input: &mut Input, reading: &mut Option<_>| {
+            if reading.replace(playing) != Some(playing) {
+                input.read_only(&playing.into_iter().flatten().collect::<Vec<_>>());
+            }
+        };
         if let Some(req) = seek {
+            // A skip in a stream in pieces fetches the tracks to read.
+            read_playing(&mut input, &mut reading);
             let serial = sh.serial.fetch_add(1, Ordering::AcqRel) + 1;
             sh.vpkts.clear();
             sh.apkts.clear();
@@ -1456,10 +1471,7 @@ fn demux_thread(
             let _ = sh.ctl_cv.wait_timeout(c, Duration::from_millis(10));
             continue;
         }
-        let playing = [video_index, audio_stream, sub_stream];
-        if reading.replace(playing) != Some(playing) {
-            input.read_only(&playing.into_iter().flatten().collect::<Vec<_>>());
-        }
+        read_playing(&mut input, &mut reading);
         match input.read(pkt.as_ptr()) {
             Ok(true) => {
                 read_errors = 0;
@@ -2346,6 +2358,11 @@ fn audio_thread(
             sh.audio_done.store(true, Ordering::Release);
             continue;
         };
+        if crate::input::begins_anew(&pkt)
+            && let Err(e) = dec.renew()
+        {
+            log::warn!("starting the sound decoder again: {e}");
+        }
         if let Err(e) = dec.send(pkt.as_ptr()) {
             log::debug!("audio decode: {e}");
             continue;

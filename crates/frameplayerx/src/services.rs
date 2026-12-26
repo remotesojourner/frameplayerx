@@ -17,6 +17,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+/// Stands for a source where a web address is opened as it is, by what it
+/// holds. The user's own sources take any address for a file of theirs.
+pub const WEB: &str = "device-web";
+
 fn not_inserted() -> &'static str {
     tr!("open-not-inserted")
 }
@@ -183,6 +187,12 @@ impl Opener {
         source_id: Option<&str>,
         location: &str,
     ) -> Result<Arc<dyn ByteSource>, OpenError> {
+        if source_id == Some(WEB) && fp_sources::urlutil::is_http_url(location) {
+            return self
+                .http
+                .open_video(location)
+                .map_err(|e| OpenError::from(&e));
+        }
         if let Some(local) = self.local_copy(location) {
             match self.open_in(None, &local) {
                 Ok(file) => return Ok(file),
@@ -244,8 +254,7 @@ impl Opener {
         if fp_sources::urlutil::is_http_url(location) {
             return self
                 .http
-                .open(location)
-                .map(|f| Arc::new(f) as Arc<dyn ByteSource>)
+                .open_video(location)
                 .map_err(|e| OpenError::from(&e));
         }
         Err(last.into())
@@ -707,7 +716,7 @@ impl Services {
         crate::offline_plays::start(s.library.clone(), s.opener.clone());
         s.set_haptics(settings);
         s.start_worker(settings);
-        s.apply_remote(&settings.remote);
+        s.apply_remote(settings);
         s
     }
 
@@ -901,13 +910,14 @@ impl Services {
         }
     }
 
-    /// Starts or stops the remote-control servers to match `config`.
-    pub fn apply_remote(&mut self, config: &fp_remote::config::RemoteConfig) {
+    /// Starts or stops the remote-control servers to match the settings.
+    pub fn apply_remote(&mut self, settings: &Settings) {
+        let config = &settings.remote;
         if let Some(r) = self.remote.take() {
             r.stop();
         }
         self.remote_error = None;
-        if !config.deovr_enabled && !config.web_enabled {
+        if !config.deovr_enabled && !config.web_enabled && !config.cast_enabled {
             return;
         }
         let mut cfg = config.clone();
@@ -926,6 +936,11 @@ impl Services {
                     && let Err(e) = hub.start_web()
                 {
                     self.remote_error = Some(tr!("remote-error-web", error = e.to_string()));
+                }
+                if cfg.cast_enabled
+                    && let Err(e) = hub.start_cast(settings.cast_devices.clone())
+                {
+                    self.remote_error = Some(tr!("remote-error-cast", error = e.to_string()));
                 }
                 self.remote = Some(hub);
             }

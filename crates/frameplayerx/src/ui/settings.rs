@@ -1271,6 +1271,11 @@ fn remote(ui: &mut egui::Ui, v: &mut View) {
             &mut r.web_enabled,
         );
         rows.switch(
+            tr!("settings-cast"),
+            Some(tr!("settings-cast-desc")),
+            &mut r.cast_enabled,
+        );
+        rows.switch(
             tr!("settings-deovr-remote"),
             Some(tr!("settings-deovr-remote-desc")),
             &mut r.deovr_enabled,
@@ -1283,6 +1288,48 @@ fn remote(ui: &mut egui::Ui, v: &mut View) {
     let Some(hub) = &v.services.remote else {
         return;
     };
+    if hub.cast_addr().is_some() {
+        heading(ui, tr!("settings-cast-heading"));
+        let devices = v.settings.cast_devices.len();
+        let left = hub.discoverable_left();
+        widgets::rows(ui, |rows| {
+            let desc = match left {
+                Some(left) => tr!(
+                    "settings-cast-discoverable",
+                    time = super::fmt_time(left.as_secs_f64().ceil())
+                ),
+                None => tr!("settings-cast-find-desc").to_owned(),
+            };
+            rows.row(tr!("settings-cast-find"), Some(&desc), |ui| {
+                let (icon, text) = match left {
+                    Some(_) => (icons::X, tr!("settings-cast-discover-stop")),
+                    None => (icons::BROADCAST, tr!("settings-cast-discover")),
+                };
+                if widgets::button(ui, Some(icon), text, Kind::Secondary).clicked() {
+                    v.actions.push(Action::MakeDiscoverable(left.is_none()));
+                }
+                if left.is_some() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(500));
+                }
+            });
+            let count = tr!("settings-cast-devices", count = devices);
+            rows.row(&count, Some(tr!("settings-cast-devices-desc")), |ui| {
+                if devices == 0 {
+                    return;
+                }
+                let forget = widgets::button(
+                    ui,
+                    Some(icons::X),
+                    tr!("settings-cast-forget"),
+                    Kind::Secondary,
+                );
+                if forget.clicked() {
+                    v.actions.push(Action::ForgetCastDevices);
+                }
+            });
+        });
+    }
     if let Some(a) = hub.deovr_addr() {
         note(
             ui,

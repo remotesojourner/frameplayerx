@@ -56,6 +56,7 @@
 //! | `filters` | open the Filters drawer of the source page shown (a Jellyfin grid, a feed) |
 //! | `chroma` | turn chroma key on for the open video |
 //! | `bookmark` | press Bookmark, as on the control bar |
+//! | `cast-ask TITLE` | ask whether a new device may cast (with Casting to this headset on) |
 //! | `panel PANEL NAME` | save a panel's image flat, pixel for pixel, as OUT_DIR/NAME.png |
 //! | `camera W H [HFOV] [SHIFT_Y] [SSAA]` | set showcase camera size, horizontal FOV (deg), vertical lens shift and supersampling |
 //! | `head-offset X Y Z` | offset the camera from `(0, 1.6, 0)` in metres |
@@ -1593,6 +1594,21 @@ impl Sim {
                 let pin = parts.get(2).ok_or("unlock needs a PIN")?.to_string();
                 self.app
                     .apply(crate::ui::Action::UnlockSource { source, pin });
+                self.app.repaint_all();
+                self.run_frames(3)?;
+            }
+            // A new device asks to cast: `cast-ask TITLE...`.
+            Some("cast-ask") => {
+                self.app.ui.cast_ask = Some(crate::ui::player::CastAsk {
+                    media: fp_remote::CastMedia {
+                        id: 0,
+                        uri: String::new(),
+                        metadata: String::new(),
+                    },
+                    title: parts[1..].join(" "),
+                    address: "192.168.1.20".into(),
+                    since: Instant::now(),
+                });
                 self.app.repaint_all();
                 self.run_frames(3)?;
             }

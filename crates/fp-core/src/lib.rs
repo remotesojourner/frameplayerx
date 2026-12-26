@@ -15,6 +15,7 @@
 //! - [`sync`]: locking that survives a panicking thread.
 //! - [`unread`]: reading what a newer version saved without losing the rest.
 //! - [`volume`]: microSD cards and USB drives, known by their filesystem's ID.
+//! - [`xml`]: a small, tolerant XML reader.
 
 pub mod dirs;
 pub mod display;
@@ -29,6 +30,7 @@ pub mod sync;
 pub mod unread;
 pub mod view;
 pub mod volume;
+pub mod xml;
 
 pub use format::{DetectedFormat, Projection, StereoLayout, VideoFormat};
 pub use playback::{PlaybackStatus, PlayerCommand, SubtitleTrack};

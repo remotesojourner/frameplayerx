@@ -211,6 +211,10 @@ impl ByteSource for ReadProbe {
     fn net(&self) -> Option<Arc<fp_core::NetCounters>> {
         self.src.net()
     }
+
+    fn pieces(&self) -> Option<&dyn fp_core::source::Pieces> {
+        self.src.pieces()
+    }
 }
 
 /// The middle value, or the mean of the middle two.
@@ -497,7 +501,13 @@ pub fn run(location: &str, opts: &SeekTestOptions) -> Result<(), String> {
 
         let duration = p.duration();
         let mut slowest = Duration::ZERO;
-        for seek in 1..=opts.seeks {
+        let seeks = if p.can_seek() {
+            opts.seeks
+        } else {
+            println!("  it can't skip");
+            0
+        };
+        for seek in 1..=seeks {
             let from = p.position();
             let mut target = from + opts.step;
             if duration > 0.0 && target > duration - 5.0 {

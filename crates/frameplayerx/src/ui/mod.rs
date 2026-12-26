@@ -469,6 +469,12 @@ pub enum Action {
     ReconnectDevices,
     /// Unpairs every phone from the web remote.
     RegenerateToken,
+    /// Whether the new device that wants to cast may.
+    AnswerCast(fp_remote::CastAnswer),
+    /// Every device that casts has to be allowed again.
+    ForgetCastDevices,
+    /// Whether casting apps can find the headset easily, for a while.
+    MakeDiscoverable(bool),
     /// Pairing again after wrong codes stopped it.
     NewPairingCode,
     CheckUpdates,
@@ -1173,6 +1179,8 @@ pub struct UiState {
     )>,
     pub open_error: Option<String>,
     pub opening: Option<String>,
+    /// It is a cast video, which the app that casts it is slow to send.
+    pub cast_waits: bool,
     /// Free decoder was pressed and Steam's browser helpers are being ended.
     pub freeing_decoder: bool,
     /// A jump over a damaged stretch of video has held the picture long
@@ -1181,6 +1189,8 @@ pub struct UiState {
     /// What the server's intro, recap and credits markers offer now, and
     /// the episode Up next would play.
     pub skip: Option<(crate::skips::Offer, Option<player::NextUp>)>,
+    /// A device that wants to cast for the first time.
+    pub cast_ask: Option<player::CastAsk>,
     pub toast: Option<(String, std::time::Instant)>,
     /// Where on the seek bar a drag, or the held thumbstick, is.
     pub scrub: Option<f64>,
@@ -1288,9 +1298,11 @@ impl Default for UiState {
             download_counts: None,
             open_error: None,
             opening: None,
+            cast_waits: false,
             freeing_decoder: false,
             skipping_damaged: false,
             skip: None,
+            cast_ask: None,
             toast: None,
             scrub: None,
             unmute_volume: None,
@@ -1302,6 +1314,15 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// What is said while the video `title` opens.
+    pub fn opening_text(&self, title: &str) -> String {
+        if self.cast_waits {
+            tr!("cast-waiting", title = title)
+        } else {
+            tr!("library-opening", title = title)
+        }
+    }
+
     /// Tab `s` pressed: back where it was left, or to its top when it is
     /// the tab showing. What was being done rather than where (choosing a
     /// playlist, typing a PIN) closes either way.

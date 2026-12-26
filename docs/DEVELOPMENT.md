@@ -85,7 +85,7 @@ cargo run -p frameplayerx
 | `fp-library` | The SQLite database: folder scanning, the metadata and thumbnail worker, search, watch history |
 | `fp-sources` | Sources: local folders, HTTP, WebDAV, DLNA, SMB, SFTP, NFS, DeoVR and HereSphere feeds, Jellyfin, Emby and Plex |
 | `fp-haptics` | Funscripts, the sync engine, and TCode, Buttplug and Handy devices |
-| `fp-remote` | The DeoVR remote API and the phone web remote |
+| `fp-remote` | The DeoVR remote API, the phone web remote, and the DLNA receiver other devices cast to |
 | `fp-updater` | Signed update manifests, download, install and rollback; the `fp-release` maintainer tool |
 | `frameplayerx-install` | The PC installer: pairs with the headset and installs over SSH |
 | `frame-probe` | Reports what a Steam Frame offers a native app (see [The platform probe](#the-platform-probe)) |
@@ -403,6 +403,23 @@ written in Rust and looks like a file to FFmpeg. H.264, HEVC and AV1 go to the
 Frame's V4L2 decoder, and anything it can't take is decoded in software. The
 projection shader then maps each pixel of each eye onto the video, for the
 video's projection and stereo layout.
+
+### HLS streams
+
+A cast address may be a playlist of small pieces (HLS). `fp-sources/src/hls.rs`
+fetches the playlists and pieces, decrypts them, and picks the best quality.
+FFmpeg's `hls` demuxer reads playlists rewritten from them, which name the
+pieces for our code to open. It never seeks: `fp-media/src/input/runs.rs` opens
+the stream again at the right piece for every skip, and wherever the timestamps
+start over, as around an advert, and moves all of it onto one clock.
+
+### Videos converted as they are sent
+
+Some casting apps convert a video while they send it, and start a new
+conversion for every request. They say so with `DLNA.ORG_CI=1`. Such a video is
+read with one request until a skip (`fp-sources/src/converted.rs`), through any
+filler between its parts, and nothing but the player reads it, so it has no seek
+previews or 3D detection.
 
 ### Reading frames in place
 

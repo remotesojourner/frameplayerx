@@ -77,8 +77,12 @@ impl Private {
             leaves(&serde_json::to_value(s).unwrap_or_default(), &mut p.servers);
         }
         leaves(
-            &serde_json::to_value((&settings.haptic_devices, &settings.audio_output))
-                .unwrap_or_default(),
+            &serde_json::to_value((
+                &settings.haptic_devices,
+                &settings.audio_output,
+                &settings.cast_devices,
+            ))
+            .unwrap_or_default(),
             &mut p.local,
         );
         p.local.extend(std::env::var("HOME"));
@@ -366,7 +370,7 @@ impl Scrubber {
             let name = name.trim();
             // Short or numberless names would replace ordinary words.
             if name.chars().count() >= 4
-                && name.chars().any(char::is_alphabetic)
+                && (name.chars().any(char::is_alphabetic) || is_ip(name) || is_mac(name))
                 && !PLACEHOLDER_WORDS.contains(name)
             {
                 known.push((name.to_string(), kind));
@@ -476,6 +480,14 @@ fn is_ip(word: &str) -> bool {
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+}
+
+/// A network adapter's address.
+fn is_mac(word: &str) -> bool {
+    word.split(':').count() == 6
+        && word
+            .split(':')
+            .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn is_email(word: &str) -> bool {
@@ -666,6 +678,24 @@ mod tests {
         let text =
             Scrubber::new(&private).text("bluez_output.00:11:22:33:44:55 is Alice's Headphones");
         assert!(!text.contains("00:11") && !text.contains("Alice"), "{text}");
+    }
+
+    #[test]
+    fn devices_allowed_to_cast_are_hidden() {
+        let settings = crate::settings::Settings {
+            cast_devices: vec!["00:11:22:33:44:55".into(), "192.168.1.30".into()],
+            ..Default::default()
+        };
+        let library = fp_library::Library::open_in_memory().unwrap();
+        let private = Private::gather(&library, &[], &settings);
+        let mut f = facts("");
+        f.settings = serde_json::to_string(&settings).unwrap();
+        let text = Diagnostics::gather(&f, &private).report("").text;
+        assert!(text.contains("cast_devices"), "{text}");
+        assert!(
+            !text.contains("00:11") && !text.contains("192.168"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -17,7 +17,8 @@ your network or a media server.
   [Hardware decoding](#hardware-decoding),
   [Server transcoding](#server-transcoding)
 - **More**: [Haptics](#haptics), [Remote control](#remote-control),
-  [Language](#language), [Troubleshooting](#troubleshooting)
+  [Casting](#casting), [Language](#language),
+  [Troubleshooting](#troubleshooting)
 
 ## Install
 
@@ -1691,6 +1692,41 @@ pairing code**. **Unpair all phones** makes every phone pair again.
 
 The **DeoVR remote API** (port 23554) is for apps made for DeoVR's remote, and
 needs no pairing. Both only answer devices on your local network.
+
+## Casting
+
+Phone and computer apps that cast to DLNA devices can play a video in the
+headset, as they would on a TV.
+
+1. Turn on **Settings › Remote control › Casting to this headset**.
+2. Further down the page, press **Make discoverable**. Apps can then find the
+   headset for 2 minutes.
+3. In your app, cast a video and choose **FramePlayerX** from the list of
+   devices. FramePlayerX has to be open, on the same network as your device.
+4. The first time, the headset asks about your device. Press **Allow**, and the
+   video plays.
+
+Your app can then play, pause, seek and change the volume, and the headset's
+own controls work too.
+
+If a video doesn't start, the headset says why. When it gets no answer from
+your phone or computer, check that a firewall there or on your router isn't in
+the way.
+
+- An app that has found the headset can usually cast again without **Make
+  discoverable**. Press it again if FramePlayerX goes missing from the app's
+  list: to save power, the headset's Wi-Fi misses most searches otherwise.
+- An allowed device casts without another question. **Forget all**, on the same
+  page, makes the headset ask again.
+- After **Don't allow**, the headset ignores that device until you restart
+  FramePlayerX.
+- Cast videos don't show in your watch history, and FramePlayerX doesn't
+  remember where you stopped.
+- HLS streams (`.m3u8` addresses) play too, live ones included, always in the
+  best quality they offer. Their subtitles don't show.
+- Some videos can't skip, such as live ones and those your app sends as it
+  goes. The skip buttons are dimmed then.
+- Music and photos can't be cast.
 
 ## Language
 

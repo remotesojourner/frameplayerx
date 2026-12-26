@@ -2,6 +2,7 @@
 //! turns controller input into UI events and playback commands each frame.
 
 mod actions;
+mod cast;
 mod diagnostics;
 mod downloads;
 mod frame;
@@ -315,6 +316,7 @@ pub struct App {
     /// The video being opened replaces one watched with the controls
     /// hidden, so they stay hidden.
     open_hidden: bool,
+    cast: cast::Cast,
     /// The headset was off last frame ([`FrameInput::headset_off`]).
     headset_off: bool,
     jobs: Jobs<Job>,
@@ -597,6 +599,7 @@ impl App {
             subtitle_search,
             open_started: Instant::now(),
             open_hidden: false,
+            cast: cast::Cast::default(),
             headset_off: false,
             jobs: Jobs::new(),
             share_scans: HashMap::new(),
@@ -789,7 +792,7 @@ impl App {
             return;
         }
         if self.settings.remote != self.saved.remote {
-            self.services.apply_remote(&self.settings.remote);
+            self.services.apply_remote(&self.settings);
         }
         if self.settings.haptics_enabled != self.saved.haptics_enabled
             || self.settings.haptics != self.saved.haptics
@@ -857,68 +860,8 @@ impl App {
     fn remote_events(&mut self) {
         for ev in self.services.remote_events() {
             match ev {
-                fp_remote::RemoteEvent::Command(c) => {
-                    use fp_core::PlayerCommand as C;
-                    let a = match c {
-                        C::Open { location } => Action::Open(OpenRequest {
-                            location,
-                            ..Default::default()
-                        }),
-                        C::Play => {
-                            if let Some(p) = &self.playback {
-                                p.player.play();
-                            }
-                            continue;
-                        }
-                        C::Pause => {
-                            if let Some(p) = &self.playback {
-                                p.player.pause();
-                            }
-                            continue;
-                        }
-                        C::TogglePause => Action::TogglePause,
-                        C::Seek { position } => Action::Seek(position),
-                        C::SeekRelative { delta } => Action::SeekRelative(delta),
-                        C::SetSpeed { speed } => Action::SetSpeed(speed),
-                        C::Stop => Action::ClosePlayback,
-                        C::Recenter => Action::Recenter,
-                        C::SetVolume { volume } => {
-                            self.ui.unmute_volume = None;
-                            Action::SetVolume(volume as f32)
-                        }
-                        C::ToggleMute => {
-                            self.toggle_mute();
-                            continue;
-                        }
-                        C::Previous => Action::StepQueue(-1),
-                        C::Next => Action::StepQueue(1),
-                        C::SelectAudio { stream } => Action::SelectAudio(stream),
-                        C::SelectSubtitles { track } => {
-                            use crate::subtitles::Pick;
-                            Action::SelectSubtitles(match track {
-                                None => Pick::Off,
-                                Some(fp_core::SubtitleTrack::Stream(i)) => Pick::Stream(i),
-                                Some(fp_core::SubtitleTrack::File(i)) => Pick::File(i),
-                            })
-                        }
-                        C::PlayQueued { index } => Action::QueueJump(index),
-                        // Set, not flipped: a tap the phone sends twice
-                        // doesn't undo itself.
-                        C::SetLoopVideo { on } => {
-                            self.settings.loop_video = on;
-                            continue;
-                        }
-                        C::SetAutoplay { on } => {
-                            self.settings.autoplay = on;
-                            continue;
-                        }
-                        C::SetLoopPlaylist { on } => {
-                            self.settings.loop_playlist = on;
-                            continue;
-                        }
-                    };
-                    self.apply(a);
-                }
+                fp_remote::RemoteEvent::Command(c) => self.player_command(c),
+                fp_remote::RemoteEvent::Cast(c) => self.cast_event(c),
                 fp_remote::RemoteEvent::Text(t) => {
                     // Typed on the phone: into whichever panel has a focused field.
                     if let Some(p) = self
@@ -939,6 +882,70 @@ impl App {
                 }
             }
         }
+    }
+
+    /// What a remote asks of whatever plays.
+    fn player_command(&mut self, c: fp_core::PlayerCommand) {
+        use fp_core::PlayerCommand as C;
+        let a = match c {
+            C::Open { location } => Action::Open(OpenRequest {
+                location,
+                ..Default::default()
+            }),
+            C::Play => {
+                if let Some(p) = &self.playback {
+                    p.player.play();
+                }
+                return;
+            }
+            C::Pause => {
+                if let Some(p) = &self.playback {
+                    p.player.pause();
+                }
+                return;
+            }
+            C::TogglePause => Action::TogglePause,
+            C::Seek { position } => Action::Seek(position),
+            C::SeekRelative { delta } => Action::SeekRelative(delta),
+            C::SetSpeed { speed } => Action::SetSpeed(speed),
+            C::Stop => Action::ClosePlayback,
+            C::Recenter => Action::Recenter,
+            C::SetVolume { volume } => {
+                self.ui.unmute_volume = None;
+                Action::SetVolume(volume as f32)
+            }
+            C::ToggleMute => {
+                self.toggle_mute();
+                return;
+            }
+            C::Previous => Action::StepQueue(-1),
+            C::Next => Action::StepQueue(1),
+            C::SelectAudio { stream } => Action::SelectAudio(stream),
+            C::SelectSubtitles { track } => {
+                use crate::subtitles::Pick;
+                Action::SelectSubtitles(match track {
+                    None => Pick::Off,
+                    Some(fp_core::SubtitleTrack::Stream(i)) => Pick::Stream(i),
+                    Some(fp_core::SubtitleTrack::File(i)) => Pick::File(i),
+                })
+            }
+            C::PlayQueued { index } => Action::QueueJump(index),
+            // Set, not flipped: a tap the phone sends twice
+            // doesn't undo itself.
+            C::SetLoopVideo { on } => {
+                self.settings.loop_video = on;
+                return;
+            }
+            C::SetAutoplay { on } => {
+                self.settings.autoplay = on;
+                return;
+            }
+            C::SetLoopPlaylist { on } => {
+                self.settings.loop_playlist = on;
+                return;
+            }
+        };
+        self.apply(a);
     }
 
     /// Publishes playback status to remotes and the haptics engine.

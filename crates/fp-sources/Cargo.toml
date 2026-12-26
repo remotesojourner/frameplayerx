@@ -21,10 +21,12 @@ nfs = ["dep:nfs3_client", "dep:tokio", "dep:libc"]
 
 [dependencies]
 fp-core.workspace = true
+# Decrypts HLS streams' pieces.
+aes = "0.9"
 base64.workspace = true
+cbc = "0.2"
 log.workspace = true
 percent-encoding = "2.3"
-quick-xml = "0.42"
 ring = "0.17"
 # TLS for sources is ours (see src/tls.rs), checked against the system's
 # trusted certificates.
