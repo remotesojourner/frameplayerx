@@ -173,6 +173,7 @@ ${pager(guide, sections[index - 1], sections[index + 1])}
       nav,
       footer,
       main,
+      script: "/search.js",
     });
     await writeFile(join(output, guide.path, `${section.slug}.html`), html);
   }
@@ -197,12 +198,41 @@ ${contents.join("\n")}
 `;
   const description = summary(intro);
   const title = `${guide.title} · FramePlayerX`;
-  await writeFile(join(output, `${guide.path}.html`), page({ title, description, path: guide.path, nav, footer, main }));
+  await writeFile(join(output, `${guide.path}.html`), page({ title, description, path: guide.path, nav, footer, main, script: "/search.js" }));
+  await writeFile(join(output, guide.path, "search.json"), JSON.stringify(searchList(guide)));
 
   for (const file of assets) {
     await mkdir(join(output, posix.dirname(file)), { recursive: true });
     await cp(join(root, file), join(output, file));
   }
+}
+
+// What site/search.js looks through: each heading, with the text under it.
+function searchList({ path, sections }) {
+  const list = [];
+  for (const section of sections) {
+    for (const token of section.tokens) {
+      if (token.type === "heading") {
+        const top = token.depth === 2;
+        const url = `/${path}/${section.slug}${top ? "" : `#${token.slug}`}`;
+        list.push({ title: plain(token.tokens), chapter: top ? "" : section.title, url, text: [] });
+      } else {
+        list.at(-1).text.push(words(token));
+      }
+    }
+  }
+  return list.map((one) => ({ ...one, text: one.text.join(" ").replace(/\s+/g, " ").trim() }));
+}
+
+// The text of a block, without its Markdown or HTML.
+function words(token) {
+  if (token.type === "html" || token.type === "space") return "";
+  if (token.type === "list") return token.items.map(words).join(" ");
+  if (token.type === "table") {
+    return [token.header, ...token.rows].map((row) => row.map(words).filter(Boolean).join(" · ")).join(" ");
+  }
+  if (token.type === "list_item" || token.type === "blockquote") return token.tokens.map(words).join(" ");
+  return token.tokens ? plain(token.tokens.filter((one) => one.type !== "html")) : token.text ?? "";
 }
 
 function sidebar(guide, current) {
@@ -211,14 +241,24 @@ function sidebar(guide, current) {
     const subs = here && section.subs.length
       ? `<ol>${section.subs.map((sub) => `<li><a href="#${sub.slug}">${escape(sub.title)}</a></li>`).join("")}</ol>`
       : "";
-    return `          <li><a href="/${guide.path}/${section.slug}"${here ? ' aria-current="page"' : ""}>${escape(section.title)}</a>${subs}</li>`;
+    return `            <li><a href="/${guide.path}/${section.slug}"${here ? ' aria-current="page"' : ""}>${escape(section.title)}</a>${subs}</li>`;
   });
-  return `      <nav class="guide-nav" aria-label="${escape(guide.title)}">
-        <a class="guide-home" href="/${guide.path}"${current ? "" : ' aria-current="page"'}>${escape(guide.title)}</a>
-        <ol>
+  return `      <div class="guide-side">
+        <div class="guide-search" role="search" data-index="/${guide.path}/search.json">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg>
+          <input type="search" placeholder="Search the guide" aria-label="Search the ${escape(guide.title.toLowerCase())}" autocomplete="off" spellcheck="false">
+          <div class="search-results" tabindex="-1" hidden>
+            <p role="status"></p>
+            <ol></ol>
+          </div>
+        </div>
+        <nav class="guide-nav" aria-label="${escape(guide.title)}">
+          <a class="guide-home" href="/${guide.path}"${current ? "" : ' aria-current="page"'}>${escape(guide.title)}</a>
+          <ol>
 ${items.join("\n")}
-        </ol>
-      </nav>`;
+          </ol>
+        </nav>
+      </div>`;
 }
 
 function pager(guide, previous, next) {
@@ -231,7 +271,7 @@ function pager(guide, previous, next) {
         </nav>`;
 }
 
-function page({ title, description, path, nav, footer, main }) {
+function page({ title, description, path, nav, footer, main, script }) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -251,7 +291,7 @@ function page({ title, description, path, nav, footer, main }) {
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/fonts/Inter-Regular.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="preload" href="/fonts/Inter-Bold.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/site.css">${script ? `\n  <script src="${script}" defer></script>` : ""}
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>

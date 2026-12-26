@@ -1014,6 +1014,8 @@ npx --yes wrangler@4.161.0 dev --config tools/crash-relay/wrangler.toml
   `install.sh` and `sitemap.xml`.
 - The pages in `site/` repeat the same header and footer, so change them in
   every page. The guides and the credits take theirs from `site/index.html`.
+- The guides' search box (`site/search.js`) runs in the reader's browser. The
+  build script lists each guide's text for it, in `search.json`.
 - `site/_redirects` sends old addresses to where their content went.
 
 `.github/workflows/cloudflare.yml` deploys changes on `main`. It needs the
