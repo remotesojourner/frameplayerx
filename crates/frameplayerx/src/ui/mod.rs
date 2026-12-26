@@ -1133,7 +1133,6 @@ pub struct UiState {
     pub new_device_kind: usize,
     /// Libraries being scanned, with how far each got.
     pub scans: std::collections::BTreeMap<String, String>,
-    pub worker_status: Option<String>,
     pub update: UpdateStatus,
     pub adjust_open: bool,
     pub adjust_tab: usize,
@@ -1276,7 +1275,6 @@ impl Default for UiState {
             new_device: String::new(),
             new_device_kind: 0,
             scans: Default::default(),
-            worker_status: None,
             update: UpdateStatus::Unknown,
             adjust_open: false,
             adjust_tab: 0,
@@ -1396,6 +1394,14 @@ impl UiState {
 
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), std::time::Instant::now()));
+    }
+
+    /// What the last toast says, until it has been up for 6 seconds.
+    pub fn current_toast(&self) -> Option<&str> {
+        self.toast
+            .as_ref()
+            .filter(|(_, t)| t.elapsed().as_secs_f32() < 6.0)
+            .map(|(s, _)| s.as_str())
     }
 
     /// A toast with more to read: it stays 5 seconds longer.

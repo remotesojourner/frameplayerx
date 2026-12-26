@@ -305,25 +305,13 @@ fn nav(ui: &mut egui::Ui, v: &mut View) {
                     .tip(&widgets::battery_text(b));
             }
             ui.label(clock);
-            if let Some(s) = &v.state.worker_status {
-                ui.label(
-                    RichText::new(s)
-                        .font(theme::font(Weight::Regular, 14.0))
-                        .color(theme::TEXT_3),
-                );
-            }
         });
     });
 }
 
 /// Opening, an error, or a recent message: a floating pill at the bottom.
 fn status_toast(ctx: &egui::Context, v: &mut View) {
-    let toast = v
-        .state
-        .toast
-        .as_ref()
-        .filter(|(_, t)| t.elapsed().as_secs_f32() < 6.0)
-        .map(|(s, _)| s.clone());
+    let toast = v.state.current_toast().map(str::to_string);
     let err = v.state.open_error.clone();
     let opening = v.state.opening.clone();
     if toast.is_none() && err.is_none() && opening.is_none() {

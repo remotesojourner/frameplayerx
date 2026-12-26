@@ -1157,11 +1157,13 @@ impl App {
         self.panels[MAIN].request_repaint();
     }
 
-    /// The metadata worker's progress, shown while it makes thumbnails.
+    /// Shows what the metadata worker made. A toast says so once when it has
+    /// several videos to go through, not again when it goes on after playback.
     fn poll_worker(&mut self) {
         let Some(rx) = &self.services.worker_events else {
             return;
         };
+        let playing = self.playback.is_some() || self.ui.opening.is_some();
         for ev in rx.try_iter() {
             use fp_library::WorkerEvent as E;
             let (done, total) = match ev {
@@ -1187,10 +1189,13 @@ impl App {
                     self.ui.invalidate();
                     continue;
                 }
-                E::Idle { .. } => {
-                    if self.ui.worker_status.take().is_some() {
+                E::Idle { processed, failed } => {
+                    if processed + failed > 0 {
                         self.ui.invalidate();
                         self.thumbs.retry_failed();
+                    }
+                    if !playing {
+                        self.worker_told = false;
                     }
                     continue;
                 }
@@ -1200,12 +1205,17 @@ impl App {
                 }
                 E::Started { .. } | E::Stopped => continue,
             };
-            let doing = if self.settings.make_thumbnails {
-                tr!("worker-thumbnails")
-            } else {
-                tr!("worker-reading")
-            };
-            self.ui.worker_status = Some(format!("{doing} {done}/{total}"));
+            // Another message, such as a scan's, is read first.
+            let free = self.ui.current_toast().is_none() && self.ui.open_error.is_none();
+            if !self.worker_told && !playing && free && done < total {
+                self.worker_told = true;
+                self.ui.toast(if self.settings.make_thumbnails {
+                    tr!("toast-thumbnails", count = total)
+                } else {
+                    tr!("toast-reading-videos", count = total)
+                });
+                self.panels[MAIN].request_repaint();
+            }
             if done % 12 == 0 || done == total {
                 self.ui.invalidate();
                 self.thumbs.retry_failed();
@@ -1586,5 +1596,61 @@ mod tests {
         let later = tr!("settings-update-rate-limited-later");
         assert_eq!(rate_limited(None), later);
         assert_eq!(rate_limited(Some(1)), later, "already over");
+    }
+
+    #[test]
+    fn thumbnails_are_announced_once_after_other_messages() {
+        use fp_library::WorkerEvent as E;
+        let settings = Settings {
+            check_updates: false,
+            ..Default::default()
+        };
+        let library = Library::open_in_memory().expect("in-memory library");
+        let mut app = App::new(settings, library);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.services.worker_events = Some(rx);
+        // The toast after one more event, gone by the next. Told by its count
+        // alone: other tests load languages meanwhile.
+        let said = |app: &mut App, e: E| {
+            tx.send(e).unwrap();
+            app.poll_worker();
+            let text = app.ui.toast.take().map(|(text, _)| text);
+            text.map(|t| {
+                if t.contains("40") {
+                    "40 videos"
+                } else {
+                    "other"
+                }
+            })
+        };
+        let made = |done, total| E::Processed {
+            id: fp_library::MediaId(1),
+            done,
+            total,
+            thumbnail: true,
+            warning: None,
+        };
+        let idle = || E::Idle {
+            processed: 1,
+            failed: 0,
+        };
+        let announced = Some("40 videos");
+
+        assert_eq!(said(&mut app, made(1, 1)), None, "a single video");
+        said(&mut app, idle());
+
+        app.ui.toast("Films scanned");
+        assert_eq!(said(&mut app, made(1, 40)), Some("other"));
+        assert_eq!(said(&mut app, made(2, 40)), announced);
+        assert_eq!(said(&mut app, made(3, 40)), None, "once");
+
+        // A video opened meanwhile holds the worker off.
+        app.ui.opening = Some("Film".into());
+        said(&mut app, idle());
+        app.ui.opening = None;
+        assert_eq!(said(&mut app, made(1, 37)), None, "it goes on");
+
+        said(&mut app, idle());
+        assert_eq!(said(&mut app, made(1, 40)), announced, "more videos later");
     }
 }
