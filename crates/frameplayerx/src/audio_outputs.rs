@@ -1,4 +1,5 @@
-//! The outputs the headset can play sound through, as PipeWire names them.
+//! The outputs the headset can play sound through, as PipeWire names them,
+//! or a PC, as Windows does.
 
 use fp_core::sync::lock;
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,8 @@ const EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioOutput {
-    /// PipeWire's name for it, the same each time it connects.
+    /// PipeWire's name for it, or Windows's ID, the same each time it
+    /// connects.
     pub name: String,
     /// What it is called. Two of the same model are numbered.
     pub description: String,
@@ -61,7 +63,16 @@ impl AudioOutputs {
     }
 }
 
+/// Asks Windows.
+#[cfg(windows)]
+fn look_up() -> Result<Vec<AudioOutput>, String> {
+    let outputs = fp_media::audio::output::list().map_err(|e| e.to_string())?;
+    let output = |(name, description)| AudioOutput { name, description };
+    Ok(numbered(outputs.into_iter().map(output).collect()))
+}
+
 /// Asks SteamOS's `pactl`.
+#[cfg(not(windows))]
 fn look_up() -> Result<Vec<AudioOutput>, String> {
     // The library path is the launcher's, for our own libraries.
     let out = std::process::Command::new("pactl")
@@ -77,6 +88,7 @@ fn look_up() -> Result<Vec<AudioOutput>, String> {
     parse(&out.stdout)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn parse(json: &[u8]) -> Result<Vec<AudioOutput>, String> {
     let mut outputs: Vec<AudioOutput> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
     // SteamOS's spatial filter, an output of its own for each stream that

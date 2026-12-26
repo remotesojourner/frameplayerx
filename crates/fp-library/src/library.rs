@@ -37,6 +37,10 @@ fn pending_sql(thumbnails: bool) -> String {
     )
 }
 
+/// Holds for media `m` in a file on this device or one of its cards.
+pub(crate) const ON_THIS_DEVICE: &str = "(m.location LIKE '/%' OR m.location LIKE 'volume:%'
+    OR m.location GLOB '[A-Z]:/*')";
+
 /// SQL true for videos whose source isn't in the JSON list `?1`, of a media
 /// table aliased `m`.
 const NOT_SILENT: &str = "m.source_id NOT IN (SELECT value FROM json_each(?1))";
@@ -1525,8 +1529,7 @@ impl Library {
     ) -> Result<Vec<MediaRecord>> {
         let sql = format!(
             "WHERE {} AND {NOT_SILENT}
-             ORDER BY {UNANSWERED}, NOT (m.location LIKE '/%' OR m.location LIKE 'volume:%'),
-                 m.last_played IS NULL, m.id
+             ORDER BY {UNANSWERED}, NOT {ON_THIS_DEVICE}, m.last_played IS NULL, m.id
              LIMIT ?3",
             pending_sql(thumbnails)
         );
@@ -2783,6 +2786,7 @@ mod tests {
             ("source://source/nas/smb/a%2Emp4", "nas"),
             ("source://source/nas/smb/b%2Emp4", "nas"),
             ("/home/deck/c.mp4", "local"),
+            ("D:/Videos/d.mp4", "local"),
         ] {
             lib.upsert(&MediaUpsert::new(location, source)).unwrap();
         }
@@ -2797,6 +2801,6 @@ mod tests {
             .iter()
             .map(|r| r.file_name().into_owned())
             .collect();
-        assert_eq!(names, ["c.mp4", "b.mp4", "a.mp4"]);
+        assert_eq!(names, ["c.mp4", "d.mp4", "b.mp4", "a.mp4"]);
     }
 }

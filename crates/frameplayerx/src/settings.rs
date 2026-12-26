@@ -202,6 +202,10 @@ pub const AUTOMATIC: &str = "automatic";
 pub struct Settings {
     /// Use the V4L2 hardware decoder when available.
     pub hardware_decoding: bool,
+    /// The graphics chip last picked on a PC with several, by its PCI
+    /// numbers (`1002:150e`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphics_chip: Option<String>,
     /// Do what Free decoder does when it would show, without a press.
     pub free_decoder: bool,
     /// ALSA device ("default" routes to PipeWire on SteamOS), for a play
@@ -494,6 +498,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             hardware_decoding: true,
+            graphics_chip: None,
             free_decoder: false,
             audio_device: "default".into(),
             audio_output: None,

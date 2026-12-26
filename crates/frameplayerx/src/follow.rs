@@ -267,7 +267,7 @@ fn in_folders(opener: &Opener, source_id: &str, location: &str) -> bool {
 }
 
 fn on_headset(location: &str) -> bool {
-    location.starts_with('/') || location.starts_with(volume::SCHEME)
+    fp_core::local::is_path(location) || location.starts_with(volume::SCHEME)
 }
 
 /// The key of the video's file, `None` when it can't have one: too small,
@@ -522,7 +522,7 @@ mod tests {
         }
 
         fn path(&self, name: &str) -> String {
-            self.dir.join(name).to_string_lossy().into_owned()
+            fp_core::local::location(&self.dir.join(name)).unwrap()
         }
 
         fn open(&self, source: &str, location: &str, entry: bool) -> Result<Opened, String> {

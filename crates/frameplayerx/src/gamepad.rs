@@ -5,6 +5,9 @@
 //! numbers them, each make in its own order, so those are looked up in the
 //! community's list (`assets/gamecontrollerdb.txt`).
 
+// What only Linux has is still built and tested on Windows.
+#![cfg_attr(windows, allow(dead_code))]
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -685,6 +688,114 @@ impl Pad {
             self.keys.keys().copied().collect(),
             self.axes.keys().copied().collect(),
         )
+    }
+}
+
+/// Pads as Windows reports them, all of them as Xbox ones.
+#[cfg(windows)]
+pub mod xinput {
+    use super::*;
+    use windows_sys::Win32::UI::Input::XboxController::{
+        XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
+        XINPUT_GAMEPAD_BUTTON_FLAGS, XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT,
+        XINPUT_GAMEPAD_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER,
+        XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB,
+        XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
+    };
+
+    /// The buttons by the codes Linux's Xbox driver gives them, ascending.
+    const BUTTONS: [(u16, XINPUT_GAMEPAD_BUTTON_FLAGS); 14] = [
+        (BTN_SOUTH, XINPUT_GAMEPAD_A),
+        (BTN_EAST, XINPUT_GAMEPAD_B),
+        (BTN_NORTH, XINPUT_GAMEPAD_X),
+        (BTN_WEST, XINPUT_GAMEPAD_Y),
+        (BTN_TL, XINPUT_GAMEPAD_LEFT_SHOULDER),
+        (BTN_TR, XINPUT_GAMEPAD_RIGHT_SHOULDER),
+        (BTN_SELECT, XINPUT_GAMEPAD_BACK),
+        (BTN_START, XINPUT_GAMEPAD_START),
+        (BTN_THUMBL, XINPUT_GAMEPAD_LEFT_THUMB),
+        (BTN_THUMBR, XINPUT_GAMEPAD_RIGHT_THUMB),
+        (BTN_DPAD_UP, XINPUT_GAMEPAD_DPAD_UP),
+        (BTN_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_DOWN),
+        (BTN_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_LEFT),
+        (BTN_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT),
+    ];
+
+    pub fn info() -> PadInfo {
+        let stick = (-32768, 32768);
+        let trigger = (0, 255);
+        PadInfo {
+            keys: BUTTONS.iter().map(|b| b.0).collect(),
+            axes: BTreeMap::from([
+                (ABS_X, stick),
+                (ABS_Y, stick),
+                (ABS_Z, trigger),
+                (ABS_RX, stick),
+                (ABS_RY, stick),
+                (ABS_RZ, trigger),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    /// Takes the pad's whole state; gives what it pressed or let go.
+    pub fn report(pad: &mut Pad, state: &XINPUT_GAMEPAD) -> Vec<PadChange> {
+        pad.keys = BUTTONS
+            .iter()
+            .map(|&(code, flag)| (code, state.wButtons & flag != 0))
+            .collect();
+        // Up is positive here, and negative on Linux.
+        pad.axes = BTreeMap::from([
+            (ABS_X, state.sThumbLX.into()),
+            (ABS_Y, -i32::from(state.sThumbLY)),
+            (ABS_Z, state.bLeftTrigger.into()),
+            (ABS_RX, state.sThumbRX.into()),
+            (ABS_RY, -i32::from(state.sThumbRY)),
+            (ABS_RZ, state.bRightTrigger.into()),
+        ]);
+        pad.changes()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_xbox_pad_gives_its_buttons_sticks_and_triggers() {
+            let mut pad = Pad::new(info());
+            let pushed = |changes: Vec<PadChange>| -> Vec<(PadButton, f32)> {
+                changes.into_iter().map(|c| (c.button, c.push)).collect()
+            };
+            let rest = XINPUT_GAMEPAD::default();
+            assert_eq!(pushed(report(&mut pad, &rest)), []);
+            for (flag, button) in [
+                (XINPUT_GAMEPAD_A, PadButton::South),
+                (XINPUT_GAMEPAD_B, PadButton::East),
+                (XINPUT_GAMEPAD_X, PadButton::West),
+                (XINPUT_GAMEPAD_Y, PadButton::North),
+                (XINPUT_GAMEPAD_BACK, PadButton::View),
+                (XINPUT_GAMEPAD_START, PadButton::Menu),
+                (XINPUT_GAMEPAD_LEFT_THUMB, PadButton::LeftStick),
+                (XINPUT_GAMEPAD_DPAD_UP, PadButton::DpadUp),
+                (XINPUT_GAMEPAD_DPAD_RIGHT, PadButton::DpadRight),
+            ] {
+                let mut state = rest;
+                state.wButtons = flag;
+                assert_eq!(pushed(report(&mut pad, &state)), [(button, 1.0)]);
+                assert_eq!(pushed(report(&mut pad, &rest)), [(button, 0.0)]);
+            }
+            let mut state = rest;
+            (state.sThumbLY, state.bRightTrigger) = (i16::MAX, 255);
+            let both = pushed(report(&mut pad, &state));
+            assert_eq!(both.len(), 2, "{both:?}");
+            assert_eq!(both[0], (PadButton::RightTrigger, 1.0));
+            assert_eq!(both[1].0, PadButton::LeftStickUp);
+            assert!(both[1].1 > 0.99);
+            // A stick at rest is never quite in the middle.
+            (state.sThumbLX, state.sThumbLY, state.bRightTrigger) = (3000, -2500, 0);
+            let both = pushed(report(&mut pad, &state));
+            assert!(both.iter().all(|b| b.1 == 0.0), "{both:?}");
+        }
     }
 }
 

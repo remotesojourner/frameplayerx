@@ -85,7 +85,11 @@ impl Private {
             .unwrap_or_default(),
             &mut p.local,
         );
-        p.local.extend(std::env::var("HOME"));
+        if let Some(home) = fp_core::dirs::home() {
+            let path = home.to_string_lossy().into_owned();
+            p.local.push(fp_core::local::normal(&path).into_owned());
+            p.local.push(path);
+        }
         p
     }
 }
@@ -222,7 +226,14 @@ impl Diagnostics {
     }
 }
 
+/// The PC's system, for the report.
+#[cfg(windows)]
+pub fn system() -> String {
+    format!("System: {}", crate::win::system::describe())
+}
+
 /// The headset's system, for the report.
+#[cfg(not(windows))]
 pub fn system() -> String {
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let field = |key: &str| {
@@ -275,14 +286,26 @@ fn what_happened(log: &str) -> Option<String> {
     let line = lines
         .iter()
         .rev()
-        .find(|l| l.contains("[FATAL] crashed with signal"))?;
-    let signal: i32 = line.rsplit(' ').next()?.trim().parse().ok()?;
+        .find(|l| l.contains("[FATAL] crashed with "))?;
+    let code = line.rsplit(' ').next()?.trim();
+    if line.contains(" exception ") {
+        let name = match code {
+            "c0000005" => "access violation",
+            "c00000fd" => "stack overflow",
+            "c0000409" => "abort",
+            "c000001d" => "illegal instruction",
+            _ => "fatal exception",
+        };
+        return Some(format!("exception {code} ({name})"));
+    }
+    // Linux's numbers: Windows has exceptions instead.
+    let signal: i32 = code.parse().ok()?;
     let name = match signal {
-        libc::SIGSEGV => "segmentation fault",
-        libc::SIGBUS => "bus error",
-        libc::SIGILL => "illegal instruction",
-        libc::SIGFPE => "arithmetic error",
-        libc::SIGABRT => "abort",
+        11 => "segmentation fault",
+        7 => "bus error",
+        4 => "illegal instruction",
+        8 => "arithmetic error",
+        6 => "abort",
         _ => "fatal signal",
     };
     Some(format!("signal {signal} ({name})"))
@@ -349,6 +372,12 @@ const PRIVATE_ROOTS: &[&str] = &[
     "/sdcard/",
     "~/",
 ];
+
+/// `C:\Films\a.mkv`, `C:/Films/a.mkv` or `\\nas\films`.
+fn is_windows_path(word: &str) -> bool {
+    matches!(word.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic())
+        || word.starts_with(r"\\")
+}
 
 /// The words placeholders are made of: a name inside one of them would be
 /// replaced in the placeholders too.
@@ -449,7 +478,7 @@ impl Scrubber {
             return token.to_string();
         } else if word.contains("://") || is_ip(word) || is_email(word) {
             "address"
-        } else if PRIVATE_ROOTS.iter().any(|r| word.starts_with(r)) {
+        } else if PRIVATE_ROOTS.iter().any(|r| word.starts_with(r)) || is_windows_path(word) {
             "path"
         } else if word
             .rsplit_once('.')

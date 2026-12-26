@@ -60,6 +60,9 @@ tiny_http = "0.12"
 # anywhere in the tree.
 ureq = { version = "3.5", default-features = false }
 # Pure-Rust inflate (zlib-rs backend); no C zlib, bzip2, zstd or lzma.
+# The PC version: COM (Direct3D 11, WASAPI), and plain Win32 calls.
+windows = "0.62.2"
+windows-sys = "0.61.2"
 zip = { version = "9.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]

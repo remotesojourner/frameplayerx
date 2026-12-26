@@ -32,7 +32,7 @@ enum DeleteRoute {
 }
 
 fn is_local_path(location: &str) -> bool {
-    !location.contains("://") && (location.starts_with('/') || Path::new(location).is_absolute())
+    fp_core::local::is_path(location)
 }
 
 /// Why a delete failed. A server that refuses one has already let the
@@ -224,9 +224,9 @@ impl Opener {
                 ..e
             });
         }
-        if location.starts_with('/') {
+        if is_local_path(location) {
             let path = Path::new(location);
-            if !path.exists() && location.starts_with(&format!("{REMOVABLE_ROOT}/")) {
+            if volume::not_inserted(location) {
                 return Err(not_inserted().into());
             }
             return FileSource::open(path)
@@ -359,7 +359,7 @@ impl Opener {
                         .ok_or(not_inserted())?
                         .into_owned(),
                 };
-                if !Path::new(&path).exists() && path.starts_with(&format!("{REMOVABLE_ROOT}/")) {
+                if volume::not_inserted(&path) {
                     return Err(not_inserted().into());
                 }
                 fp_sources::LocalSource::delete_path(Path::new(&path)).map_err(|e| delete_error(&e))
@@ -384,7 +384,7 @@ impl Opener {
                 .and_then(|f| read_whole(&*f, limit));
         }
         if let Some(src) = source_id.and_then(|id| self.source(id))
-            && !location.starts_with('/')
+            && !is_local_path(location)
             && !location.starts_with(volume::SCHEME)
         {
             let read = src
@@ -419,7 +419,7 @@ impl Opener {
             let path = volume::resolve(url).ok_or(not_inserted())?;
             return self.fetch(&path, limit);
         }
-        if url.starts_with('/') {
+        if is_local_path(url) {
             return std::fs::read(url).map_err(|e| e.to_string());
         }
         self.http
@@ -456,7 +456,7 @@ impl Default for Opener {
 /// Sources that always exist: the home folder and removable drives.
 pub fn builtin_sources() -> Vec<SourceConfig> {
     let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = fp_core::dirs::home() {
         out.push(SourceConfig::Local(fp_sources::LocalConfig {
             id: HOME_SOURCE.into(),
             name: tr!("sources-this-device").into(),
@@ -466,7 +466,7 @@ pub fn builtin_sources() -> Vec<SourceConfig> {
     // Always offered, so a card inserted later shows up without a restart.
     out.push(SourceConfig::Local(fp_sources::LocalConfig {
         id: REMOVABLE_SOURCE.into(),
-        name: "microSD and USB drives".into(),
+        name: tr!("sources-removable").into(),
         root: PathBuf::from(REMOVABLE_ROOT),
     }));
     out

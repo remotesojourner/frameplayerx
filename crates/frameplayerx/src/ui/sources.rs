@@ -587,6 +587,8 @@ fn kinds() -> [(SourceKind, &'static str); 11] {
 
 pub(super) fn address_hint(kind: SourceKind) -> &'static str {
     match kind {
+        SourceKind::Local | SourceKind::Library if cfg!(windows) => r"D:\Movies",
+        SourceKind::Local | SourceKind::Library if fp_core::on_a_pc() => "/home/you/Videos/Movies",
         SourceKind::Local | SourceKind::Library => "/home/steamos/Videos/Movies",
         SourceKind::MediaBrowser => "http://192.168.1.10:8096",
         SourceKind::Plex => "http://192.168.1.10:32400",
@@ -1547,13 +1549,24 @@ fn key_rows(r: &mut widgets::Rows, f: &mut SourceForm) {
     r.row(
         tr!("source-key-file"),
         Some(tr!("source-key-file-desc")),
-        |ui| text_field(ui, key_file, "/home/steamos/.ssh/id_ed25519", false),
+        |ui| {
+            let hint = if cfg!(windows) {
+                r"C:\Users\You\.ssh\id_ed25519"
+            } else if fp_core::on_a_pc() {
+                "/home/you/.ssh/id_ed25519"
+            } else {
+                "/home/steamos/.ssh/id_ed25519"
+            };
+            text_field(ui, key_file, hint, false);
+        },
     );
     if !found.is_empty() {
         r.content(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                let home = std::env::var("HOME").unwrap_or_default();
+                let home = fp_core::dirs::home()
+                    .map(|h| h.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 for path in found.iter() {
                     let picked = *key_file == *path;
                     let label = match path.strip_prefix(&home) {

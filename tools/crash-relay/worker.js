@@ -94,7 +94,7 @@ const DOWNLOADS_STALE_TTL = 7 * 86400;
 // Well inside Shields.io's 3.5 s endpoint timeout.
 const BADGE_TIMEOUT_MS = 2200;
 const MAX_RELEASE_PAGES = 20;
-const RELEASE_ZIP = /^frameplayerx-.+-aarch64\.zip$/;
+const PACKAGE = /^(frameplayerx-.+-(aarch64|windows|linux)\.zip|FramePlayerX-Setup\.exe)$/;
 // Used only when a cold edge has nothing cached yet and GitHub is unreachable
 // or over limit, so the README badge never shows "inaccessible".
 let lastDownloads = 6811;
@@ -201,7 +201,7 @@ async function fetchDownloadTotal(env, signal) {
       for (const r of list) {
         if (r.draft) continue;
         for (const a of r.assets ?? []) {
-          if (RELEASE_ZIP.test(a.name)) {
+          if (PACKAGE.test(a.name)) {
             total += a.download_count ?? 0;
           }
         }
@@ -233,9 +233,10 @@ async function refreshDownloads(key, env) {
   }
 }
 
-// Every installer and in-app update downloads frameplayerx-<version>-aarch64.zip,
-// whereas manifest.json(.sig) is fetched on every update check. Sum only that
-// zip across all pages of published releases for the README's Shields badge.
+// Every install and in-app update downloads one zip, the headset's or a PC's,
+// or Windows' setup program, whereas manifest.json(.sig) is fetched on every
+// update check. Sum only those across all pages of published releases for the
+// README's Shields badge.
 async function downloadsBadge(request, env, ctx) {
   const key = new Request(new URL("/updates/downloads-count", request.url));
   const kept = await caches.default.match(key);

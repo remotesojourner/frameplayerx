@@ -55,7 +55,7 @@ pub struct Updater {
 impl Updater {
     /// An updater trusting the release key compiled into this build
     /// ([`crate::RELEASE_PUBLIC_KEY`]), downloading builds for the running
-    /// CPU architecture. Fails with [`Error::NoPublicKey`] when the build
+    /// system. Fails with [`Error::NoPublicKey`] when the build
     /// has no key.
     pub fn new() -> Result<Self> {
         Ok(Self::with_key(crate::release_key()?))
@@ -66,7 +66,7 @@ impl Updater {
         Updater {
             key,
             agent: default_agent(),
-            arch: std::env::consts::ARCH.to_string(),
+            arch: crate::manifest::THIS_SYSTEM.to_string(),
         }
     }
 

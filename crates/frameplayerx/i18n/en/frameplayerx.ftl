@@ -92,10 +92,14 @@ settings-anti-shimmer-desc = Fine detail and small text on a flat screen sparkle
 settings-thumbnails = Thumbnails
 settings-make-thumbnails = Make thumbnails
 settings-make-thumbnails-desc = For videos whose server has no picture: a frame of the video, made on the headset while nothing plays.
+# In place of the line above on a PC.
+settings-make-thumbnails-desc-pc = For videos whose server has no picture: a frame of the video, made on your PC while nothing plays.
 settings-resume-frames = Show where you left off
 settings-resume-frames-desc = A video you stopped part way shows the frame where you stopped.
 settings-image-cache = Image cache
 settings-image-cache-desc = Pictures from your servers are kept on the headset up to this size.
+# In place of the line above on a PC.
+settings-image-cache-desc-pc = Pictures from your servers are kept on your PC up to this size.
 settings-diagnostics = Diagnostics
 settings-hardware-decoding = Hardware video decoding
 settings-hardware-decoding-desc = Recommended: smooth 8K. Turn off only to rule out a decoder problem.
@@ -223,8 +227,12 @@ settings-audio-language-desc = The audio a video starts with, when it has a trac
 settings-track-language-automatic-desc = Automatic follows the app's language, or Steam's when the app's is automatic too.
 settings-audio-device = Audio device
 settings-audio-device-desc = Automatic plays through the device SteamOS is using. Any other you pick is used whenever it's connected.
+# In place of the line above on a PC.
+settings-audio-device-desc-pc = Automatic plays through the device your PC is using. Any other you pick is used whenever it's connected.
 # Under the audio devices while the one picked is not there. $device is its name.
 settings-audio-device-away = { $device } isn't connected, so the sound plays through the device SteamOS is using.
+# In place of the line above on a PC.
+settings-audio-device-away-pc = { $device } isn't connected, so the sound plays through the device your PC is using.
 # A slider: how much earlier or later the sound of every video plays.
 settings-audio-timing = Audio timing
 settings-audio-timing-desc = Move every video's sound earlier (−) or later (+). Bluetooth headphones that lag need it earlier.
@@ -272,6 +280,8 @@ settings-web-remote = Phone and browser remote
 settings-web-remote-desc = Control playback, find videos and type from your phone.
 # Settings › Remote control: a switch. Other devices send videos to the headset.
 settings-cast = Casting to this headset
+# In place of the line above on a PC.
+settings-cast-pc = Casting to this PC
 settings-cast-desc = Play videos from phone and computer apps that cast to DLNA devices.
 settings-deovr-remote = DeoVR remote API
 settings-deovr-remote-desc = Port 23554, for DeoVR-compatible apps.
@@ -279,6 +289,8 @@ settings-remotes-local = They only answer devices on your local network.
 # Heading over the devices that may cast to the headset.
 settings-cast-heading = Casting
 settings-cast-find = Let apps find this headset
+# In place of the line above on a PC.
+settings-cast-find-pc = Let apps find this PC
 settings-cast-find-desc = Makes it discoverable for 2 minutes. Apps that have already found it usually don't need this.
 settings-cast-discover = Make discoverable
 # While it is discoverable. $time is a countdown, such as 1:42.
@@ -291,6 +303,8 @@ settings-cast-devices = { $count ->
 }
 # FramePlayerX is the name to look for in the app that casts.
 settings-cast-devices-desc = In your app's list of devices, choose FramePlayerX. The headset asks about each new device.
+# In place of the line above on a PC.
+settings-cast-devices-desc-pc = In your app's list of devices, choose FramePlayerX. You're asked in the headset about each new device.
 # Short: a button. Devices allowed before are asked about again.
 settings-cast-forget = Forget all
 settings-pair = Pair a phone
@@ -320,6 +334,8 @@ settings-channel-beta = Beta
 # Short: a chip, the release channel.
 settings-channel-stable = Stable
 settings-dev-build-frame-control = This is a development build: in-app updates are off. Install new versions with Frame Control.
+# In place of the line above on a PC.
+settings-dev-build-frame-control-pc = This is a development build: in-app updates are off.
 settings-update-unknown = Not checked yet
 settings-update-checking = Checking…
 settings-update-latest = You have the latest version
@@ -330,6 +346,8 @@ settings-update-failed = The update failed
 # $time is when GitHub takes requests again, as the headset's clock shows it.
 settings-update-rate-limited = GitHub is limiting update checks from your network. Try again after { $time }.
 settings-update-rate-limited-later = GitHub is limiting update checks from your network. Try again later.
+# $folder is where the app was unpacked.
+settings-update-in-library = This copy is in { $folder }, the folder that also holds your library, so an update could take the library with it. Install FramePlayerX somewhere else.
 settings-update-check = Check now
 
 ## Settings: more
@@ -376,7 +394,11 @@ settings-update-installed = Version { $version } is installed
 ## Settings › About
 
 settings-about-tagline = FramePlayerX { $version } · a native VR video player for the Steam Frame
+# In place of the line above on a PC.
+settings-about-tagline-pc = FramePlayerX { $version } · a VR video player for your PC and the Steam Frame
 settings-about-headset = This headset
+# In place of the line above on a PC.
+settings-about-headset-pc = This PC
 settings-about-settings-file = Settings file
 settings-about-log = Log
 settings-about-links = Help and support
@@ -391,6 +413,8 @@ settings-about-diagnostics = Send diagnostics
 # Under Send diagnostics.
 settings-about-report-note = To report a problem, send diagnostics first, then choose Bug report on GitHub's form and give the reference you get.
 settings-about-licences = Video decoding uses FFmpeg (LGPL 2.1+) and dav1d (BSD), shipped as separate libraries in lib/. Text is set in Inter (OFL) with Phosphor icons (MIT). Licences and the source offer are in the licenses/ folder.
+# In place of the line above on a PC.
+settings-about-licences-pc = Video decoding uses FFmpeg (LGPL 2.1+) and dav1d (BSD), shipped as separate libraries beside the app. Text is set in Inter (OFL) with Phosphor icons (MIT). Licences and the source offer are in the licenses/ folder.
 
 ## Language names, as subtitles and audio tracks name them
 
@@ -779,8 +803,14 @@ adjust-forward-desc = Move closer to or back from the scene.
 
 # Short: under a card on Home.
 sources-local-facts = Folders, microSD and USB
+# In place of the line above on a PC.
+sources-local-facts-pc = Folders and drives
 sources-desc = Browse the headset and your servers. What you watch is kept in Watch history.
+# In place of the line above on a PC.
+sources-desc-pc = Browse your PC and your servers. What you watch is kept in Watch history.
 sources-desc-no-history = Browse the headset and your servers.
+# In place of the line above on a PC.
+sources-desc-no-history-pc = Browse your PC and your servers.
 # Short: a button.
 sources-add = Add source
 sources-heading = On this device and your network
@@ -844,6 +874,8 @@ password-show = Show
 password-hide = Hide
 source-key-file = Key file
 source-key-file-desc = A private key on the headset to sign in with, OpenSSH or PuTTY (.ppk), tried before the password. Keys in ~/.ssh and Downloads are listed below.
+# In place of the line above on a PC.
+source-key-file-desc-pc = A private key on your PC to sign in with, OpenSSH or PuTTY (.ppk), tried before the password. Keys in your .ssh and Downloads folders are listed below.
 source-key-passphrase = Key passphrase
 source-key-passphrase-desc = This key file is password-protected. Enter the passphrase it was saved with, not the account password.
 source-user-name = User name
@@ -877,6 +909,8 @@ quick-connect-desc = Pair without typing your password.
 quick-connect-get-code = Get pairing code
 pin-section-locked-desc = Locked, it is left off Home and its videos are hidden until the PIN is entered.
 pin-section-desc = A PIN keeps it, and its videos, hidden from anyone else using the headset.
+# In place of the line above on a PC.
+pin-section-desc-pc = A PIN keeps it, and its videos, hidden from anyone else using your PC.
 sources-locked = Locked with a PIN
 pin-none = No PIN
 pin-remove = Remove PIN
@@ -902,6 +936,8 @@ source-error-pick-server = Pick a server found on the network
 
 sources-local = On this device
 sources-local-desc = Folders on the headset, its microSD card and USB drives
+# In place of the line above on a PC.
+sources-local-desc-pc = Folders and drives on your PC
 # Short: a kind of source.
 source-kind-local = Local folder
 # Short: a kind of source.
@@ -916,12 +952,16 @@ source-kind-smb = SMB share
 source-kind-sftp = SFTP server
 source-kind-nfs = NFS share
 sources-library-not-inserted = Library · Not inserted
+# In place of the line above on a PC.
+sources-library-not-inserted-pc = Library · Not connected
 # Short: after a source's address, it is unlocked until the app restarts.
 sources-unlocked = Unlocked
 pin-unlock-title = Unlock { $name }
 pin-lock-title = Lock { $name } with a PIN
 pin-change-title = Change the PIN of { $name }
 source-kind-library-desc = A folder on this device, a microSD card or a USB drive: its videos are found, with thumbnails, filters and sorting, and it gets its own place on Home
+# In place of the line above on a PC.
+source-kind-library-desc-pc = A folder or drive on your PC: its videos are found, with thumbnails, filters and sorting, and it gets its own place on Home
 source-kind-jellyfin-desc = Jellyfin / Emby server URL, e.g. http://192.168.1.10:8096
 source-kind-deovr-desc = The URL of any server's DeoVR feed, e.g. http://192.168.1.10:9999/deovr
 source-kind-heresphere-desc = The URL of any server's HereSphere API, e.g. http://192.168.1.10:9999/heresphere
@@ -1181,6 +1221,8 @@ library-resume = Resume
 library-details = Details
 library-nothing-watched = Nothing watched yet
 library-home-empty-desc = Pick a source below: the videos on this headset, its microSD card and USB drives, your Jellyfin, DLNA, SMB and WebDAV servers, or any DeoVR feed or HereSphere API. What you watch shows up here.
+# In place of the line above on a PC.
+library-home-empty-desc-pc = Pick a source below: the videos on your PC, your Jellyfin, DLNA, SMB and WebDAV servers, or any DeoVR feed or HereSphere API. What you watch shows up here.
 # A search field's hint.
 library-search = Search titles, tags, folders
 # Short: the button asks again before clearing the history.
@@ -1203,6 +1245,8 @@ library-history-empty-desc = Videos you play from any source show up here, with 
 history-keep = Keep watch history
 history-keep-desc = What you play is kept in Watch history and Continue watching on Home, with where you left off. Off, videos resume only where their server keeps your place.
 history-off-warning = Turning this off deletes your whole watch history from this headset, with where you left each video. Videos will then resume only where their server keeps your place.
+# In place of the line above on a PC.
+history-off-warning-pc = Turning this off deletes your whole watch history from your PC, with where you left each video. Videos will then resume only where their server keeps your place.
 history-off-confirm = Turn off and delete
 # A setting: the media server whose rows open Home.
 home-server = Server on Home
@@ -1416,15 +1460,27 @@ local-folders = Folders
 local-scanning = Looking for videos
 local-scanning-desc = They appear here as they are found.
 local-not-inserted-title = Not inserted
+# In place of the line above on a PC.
+local-not-inserted-title-pc = Not connected
 local-not-inserted-desc = Insert the card or drive to see its videos.
+# In place of the line above on a PC.
+local-not-inserted-desc-pc = Connect the drive to see its videos.
 local-empty = No videos here yet
 local-empty-usb-desc = Copy some into this folder from a USB drive.
+# In place of the line above on a PC.
+local-empty-usb-desc-pc = Copy some into this folder.
 # Under local-empty, for a server's folders.
 local-empty-share-desc = None were found in its folders.
 local-no-drives = None inserted
+# In place of the line above on a PC.
+local-no-drives-pc = None connected
 source-not-available = That source is not available
 source-not-inserted = The microSD card or USB drive this is on is not inserted.
+# In place of the line above on a PC.
+source-not-inserted-pc = The drive this is on is not connected.
 source-no-drives = No microSD card or USB drive is inserted.
+# In place of the line above on a PC.
+source-no-drives-pc = No other drive is connected.
 source-not-feed = Not a DeoVR feed or HereSphere API
 source-not-scene-feed = not a scene feed
 # Short: a button.
@@ -1500,6 +1556,8 @@ toast-reading-videos = Reading { $count } videos
 # changed the library. The update settings are under it.
 outdated-title = Update FramePlayerX to use your library
 outdated-desc = A newer version was used on this headset, and this one can't open the library it saved. Nothing is lost: update here, or start the newer copy instead.
+# In place of the line above on a PC.
+outdated-desc-pc = A newer version was used on this PC, and this one can't open the library it saved. Nothing is lost: update here, or start the newer copy instead.
 crash-title = FramePlayerX stopped unexpectedly
 crash-desc = It crashed the last time it ran. A crash report tells its developers what went wrong so that they can fix it. Sending one is up to you: nothing is sent unless you choose Send report.
 crash-sending = Sending…
@@ -1526,10 +1584,14 @@ whats-new-close = Got it
 # The page Send diagnostics opens, in Settings › About.
 diagnostics-title = Send diagnostics
 diagnostics-desc = Diagnostics show FramePlayerX's developers what the headset was doing, so that they can find what went wrong. Nothing is sent unless you choose Send.
+# In place of the line above on a PC.
+diagnostics-desc-pc = Diagnostics show FramePlayerX's developers what your PC was doing, so that they can find what went wrong. Nothing is sent unless you choose Send.
 diagnostics-what = What went wrong?
 diagnostics-what-hint = For example: the picture stutters a few minutes into a video
 diagnostics-contains-words = What you write above.
 diagnostics-contains-versions = The versions of FramePlayerX and of the headset's system software, and what About lists under This headset.
+# In place of the line above on a PC.
+diagnostics-contains-versions-pc = The versions of FramePlayerX and of your PC's system, and what About lists under This PC.
 diagnostics-contains-video = For the video that is open: its format, size, frame rate and decoder, and how many frames were dropped.
 diagnostics-contains-settings = Your settings, and which kinds of sources you have.
 diagnostics-contains-logs = FramePlayerX's log of this session and the end of the one before: what it was doing, and the errors it met.
@@ -1560,7 +1622,11 @@ queue-save-as-playlist = Save as playlist
 
 # $card is the microSD card or USB drive's name.
 local-not-inserted = { $card } is not inserted
+# In place of the line above on a PC.
+local-not-inserted-pc = { $card } is not connected
 scan-insert-card = Insert { $card } to scan { $name }
+# In place of the line above on a PC.
+scan-insert-card-pc = Connect { $card } to scan { $name }
 scan-busy = { $name } is being scanned
 source-added = Added { $name }
 source-saved = Saved { $name }
@@ -1595,6 +1661,8 @@ open-timeout = { $title }: the server sent no video in { $seconds } seconds
 crash-contains = What a report contains
 crash-goes = Where it goes
 crash-contains-versions = The versions of FramePlayerX and of the headset's system software.
+# In place of the line above on a PC.
+crash-contains-versions-pc = The versions of FramePlayerX and of your PC's system.
 crash-contains-log = What went wrong, and FramePlayerX's log of that session: what it was doing, such as the formats and decoders it used and the errors it met.
 crash-contains-not = Not the names of your videos or files, your folders, your servers' addresses or any password: the report has placeholders such as <video 1> in their place.
 crash-goes-developers = Only to FramePlayerX's developers, as a private issue on GitHub that only they can read.
@@ -1637,13 +1705,21 @@ queue-loop = Loop
 
 library-error-no-folder = There is no such folder
 library-error-choose-folder = Choose a folder on the headset or on a card
+# In place of the line above on a PC.
+library-error-choose-folder-pc = Choose a folder on your PC
 library-error-no-id = This drive has no ID to tell it apart from other cards
+# In place of the line above on a PC.
+library-error-no-id-pc = This drive has no ID to tell it apart from other drives
 library-error-name = The folder's name can't be read
 
 ## Libraries, the performance overlay, decoders, About: more
 
 location-card-out = On a card that is not inserted
+# In place of the line above on a PC.
+location-card-out-pc = On a drive that is not connected
 location-on-card-out = { $path }, on a card that is not inserted
+# In place of the line above on a PC.
+location-on-card-out-pc = { $path }, on a drive that is not connected
 # The performance overlay: keep Hz, fps, CPU, GPU and GB. Short: these sit in one row.
 perf-display = Display
 # Frames drawn per second, of the display's rate.
@@ -1725,9 +1801,15 @@ notice-pill-damaged = Damaged video
 player-error-pill = Playback error
 decoder-notice-refused = The hardware decoder can't play this { $stream } ({ $size }), so it stutters in software
 open-not-inserted = This video is on a microSD card or USB drive that is not inserted.
+# In place of the line above on a PC.
+open-not-inserted-pc = This video is on a drive that is not connected.
 error-too-large = larger than { $mb } MB
 # The headset's own folders, as a source's name.
 sources-this-device = This device
+# Beside "This device" under On this device: the drives put in.
+sources-removable = microSD and USB drives
+# In place of the line above on a PC.
+sources-removable-pc = Drives
 remote-error-deovr = DeoVR remote API: { $error }
 remote-error-web = web remote: { $error }
 remote-error-cast = casting: { $error }
@@ -1762,8 +1844,12 @@ error-auth = authentication failed for { $server }
 # It isn't tried again, as servers lock an account after a few wrong passwords.
 error-sign-in-refused = { $server } refused the sign-in. FramePlayerX won't try it again by itself, as that could lock the account: correct it under Sources, or open the source to try once more.
 error-signed-out = { $server } has signed this headset out: edit the source under Sources and sign in again
+# In place of the line above on a PC.
+error-signed-out-pc = { $server } has signed this PC out: edit the source under Sources and sign in again
 error-not-found = not found: { $what }
 error-not-inserted = the microSD card or USB drive it is on is not inserted
+# In place of the line above on a PC.
+error-not-inserted-pc = the drive it is on is not connected
 error-invalid-location = invalid location { $location }: { $reason }
 error-parse = cannot parse { $what }: { $error }
 error-protected = the video is copy-protected and only plays in its own app or website
@@ -1957,6 +2043,8 @@ download-ended-early = the server stopped sending it before the end
 download = Download
 # A tooltip on Download.
 download-tip = Keep it on the headset or a card, to watch with no connection
+# In place of the line above on a PC.
+download-tip-pc = Keep it on your PC, to watch with no connection
 # Short: a button, greyed out while the server is asked whether it may be downloaded.
 download-starting = Starting…
 # Short: a button and a line under a download: $percent is how much has come, 0 to 100.
@@ -2001,6 +2089,8 @@ toast-download-failed = Couldn't download { $title }: { $error }
 downloads = Downloads
 # Under Downloads in Sources, until something is downloaded.
 downloads-desc = Videos from your sources kept on the headset or a card, to watch with no connection
+# In place of the line above on a PC.
+downloads-desc-pc = Videos from your sources kept on your PC, to watch with no connection
 downloads-none = No downloads
 downloads-count = { $count ->
     [one] { $count } download
@@ -2013,18 +2103,26 @@ downloads-unfinished = { $count ->
 }
 # Under the Downloads title: where new downloads go (Settings › General › Download to).
 downloads-to-headset = New downloads go to the headset
+# In place of the line above on a PC.
+downloads-to-headset-pc = New downloads go to this PC
 # Under the Downloads title: $card is the microSD card's or USB drive's name.
 downloads-to-card = New downloads go to { $card }
 # After where new downloads go: $size is how much room is left there.
 downloads-free = { $size } free
 # After where new downloads go, starting in lower case: the card chosen is out.
 downloads-card-missing = the card isn't inserted
+# In place of the line above on a PC.
+downloads-card-missing-pc = the drive isn't connected
 # Under a download: where it is kept.
 downloads-on-headset = On the headset
+# In place of the line above on a PC.
+downloads-on-headset-pc = On this PC
 # Under a download: $card is the microSD card's or USB drive's name.
 downloads-on-card = On { $card }
 # Under a download kept on a card that is out.
 downloads-card-out = On a card that isn't inserted
+# In place of the line above on a PC.
+downloads-card-out-pc = On a drive that isn't connected
 # Short: a button that opens a source's downloads.
 downloads-open = Open
 downloads-no-sources = No network sources
@@ -2036,10 +2134,14 @@ settings-download-to = Download to
 settings-download-to-desc = Where new downloads go. Those already downloaded stay where they are.
 # Short: a chip under Download to. $size is how much room is left.
 settings-download-headset = Headset · { $size } free
+# In place of the line above on a PC.
+settings-download-headset-pc = This PC · { $size } free
 # Short: a chip under Download to: $card is the card's name, $size how much room is left.
 settings-download-card = { $card } · { $size } free
 # Short: a chip under Download to: the card chosen before, now out.
 settings-download-card-out = { $card } · not inserted
+# In place of the line above on a PC.
+settings-download-card-out-pc = { $card } · not connected
 ## Settings › Bluetooth and USB
 
 # Short: a settings tab for keyboards, mice, trackpads, media remotes and gamepads plugged in by USB or paired over Bluetooth.
@@ -2144,3 +2246,26 @@ key-mute = Media Mute
 key-browser-back = Browser Back
 key-browser-forward = Browser Fwd
 key-browser-home = Browser Home
+
+## The app's window on a PC
+
+# The big line in the window on the PC's screen, and the line under it.
+window-starting = Starting SteamVR…
+window-starting-desc = Put on your headset once it's ready.
+window-waiting = Waiting for your headset
+# Steam Link is an app of Steam's, on the headset.
+window-waiting-desc = Connect it with Steam Link, and FramePlayerX opens in it.
+window-running = FramePlayerX is in your headset
+window-running-desc = While this window is in front, your keyboard and mouse control the player. Press Alt+Tab to use them elsewhere, or take the headset off. Close this window to quit.
+# A message box on the PC's screen, with what went wrong under it.
+window-failed = FramePlayerX had to close.
+window-no-steamvr = Check that SteamVR is installed, that it starts, and that it is the current OpenXR runtime in its settings.
+# Shown in that window first on a PC with several graphics chips (a
+# processor's own, a graphics card), over a list of their names.
+window-chip = Graphics chip
+window-chip-desc = SteamVR and FramePlayerX run on the one you pick.
+# The button under the list.
+window-start = Start
+# Listed under Devices on a PC (settings-km-connected).
+window-devices = Keyboard and mouse, while FramePlayerX's window is in front on your PC
+window-gamepad = Xbox gamepad

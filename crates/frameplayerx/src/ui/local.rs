@@ -200,8 +200,7 @@ fn roots(ui: &mut egui::Ui, v: &mut View, l: &mut LocalView) {
     } else {
         mounts
             .iter()
-            .filter_map(|m| m.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(fp_core::volume::Volume::name)
             .collect::<Vec<_>>()
             .join(", ")
     };

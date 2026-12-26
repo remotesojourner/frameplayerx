@@ -216,6 +216,7 @@ fn style_fonts(header: &str) -> Vec<String> {
 }
 
 /// fontconfig's file and families for `pattern`.
+#[cfg(not(windows))]
 fn fc_match(pattern: &str) -> Option<(PathBuf, String)> {
     let out = std::process::Command::new("fc-match")
         .args(["-f", "%{file}\n%{family}", pattern])
@@ -226,16 +227,23 @@ fn fc_match(pattern: &str) -> Option<(PathBuf, String)> {
     Some((PathBuf::from(file), families.to_string()))
 }
 
-/// The installed font of family `name`, only when the headset has that
-/// family: fontconfig's nearest other would be read under its own name.
-fn installed_font(name: &str) -> Option<Font> {
+/// The file of the installed font of family `name`, only when the headset
+/// has that family: fontconfig's nearest other would be read under its own
+/// name.
+#[cfg(not(windows))]
+fn installed_file(name: &str) -> Option<PathBuf> {
     let (file, families) = fc_match(name)?;
-    if !families
+    families
         .split(',')
         .any(|f| f.trim().eq_ignore_ascii_case(name))
-    {
-        return None;
-    }
+        .then_some(file)
+}
+
+#[cfg(windows)]
+use crate::win::fonts::installed as installed_file;
+
+fn installed_font(name: &str) -> Option<Font> {
+    let file = installed_file(name)?;
     Some(Font {
         name: file.file_name()?.to_string_lossy().into_owned(),
         data: std::fs::read(&file).ok()?,
@@ -244,12 +252,22 @@ fn installed_font(name: &str) -> Option<Font> {
 
 /// The font for text whose own font is missing: Noto Sans CJK, which has
 /// Latin, Greek and Cyrillic too, else the system's sans-serif.
+#[cfg(not(windows))]
 fn default_font() -> Option<PathBuf> {
     ["Noto Sans CJK JP", "sans-serif"]
         .into_iter()
         .filter_map(fc_match)
         .map(|(file, _)| file)
         .find(|f| f.is_file())
+}
+
+/// The font for text whose own font is missing: Microsoft YaHei, which has
+/// the most scripts of Windows's own, else Arial.
+#[cfg(windows)]
+fn default_font() -> Option<PathBuf> {
+    ["msyh.ttc", "arial.ttf"]
+        .into_iter()
+        .find_map(crate::win::fonts::file)
 }
 
 #[cfg(test)]

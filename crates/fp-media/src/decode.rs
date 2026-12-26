@@ -35,16 +35,21 @@ pub fn hevc_10bit_hardware() -> bool {
 
 /// Whether the hardware decoder takes AV1: the driver SteamOS 0.5.10 brought
 /// lists it, the one before doesn't. Asked of the device the first time.
-#[cfg(target_os = "linux")]
+#[cfg(target_arch = "aarch64")]
 pub fn av1_hardware() -> bool {
     static LISTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LISTED.get_or_init(|| crate::v4l2::has_decoder(crate::v4l2::Codec::Av1))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_arch = "x86_64")]
 pub fn av1_hardware() -> bool {
-    false
+    crate::gpu::has_av1()
 }
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use crate::gpu::SHARED_QUEUE;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use crate::v4l2::SHARED_QUEUE;
 
 static SHARED_FRAMES: AtomicBool = AtomicBool::new(false);
 
@@ -154,7 +159,7 @@ impl Drop for Frame {
 /// Hardware decoding preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HwDecode {
-    /// V4L2 hardware decoder when one exists for the codec, else software.
+    /// The hardware decoder when it takes the codec, else software.
     #[default]
     Auto,
     Off,
@@ -179,6 +184,9 @@ fn v4l2_name(codec: ff::AVCodecID) -> Option<&'static CStr> {
 enum Candidate {
     /// Our own V4L2 decoder ([`crate::v4l2`]).
     NativeV4l2,
+    /// An FFmpeg decoder by name, on a PC's GPU ([`crate::gpu`]).
+    #[cfg(target_arch = "x86_64")]
+    Gpu(crate::gpu::Way, &'static CStr),
     /// An FFmpeg decoder by name, and whether it is hardware.
     Named(&'static CStr, bool),
     /// FFmpeg's default decoder for the codec (software).
@@ -274,6 +282,7 @@ pub(crate) fn on_all_cpus<T>(f: impl FnOnce() -> T) -> T {
 /// the decoder then waits forever for a free one ("All capture buffers
 /// returned to userspace"), the video never finishes closing and its
 /// hardware session stays taken, so later videos decode in software.
+#[cfg_attr(windows, allow(dead_code))]
 fn copy_out(frame: &mut Frame) -> Result<()> {
     // SAFETY: frame holds a decoded picture; the copy is allocated with its
     // format and size before av_frame_copy fills it.
@@ -369,7 +378,6 @@ impl Rpus {
 
 /// Packets kept while the native decoder starts up, replayed into the
 /// fallback decoder if it fails before its first frame.
-#[cfg(target_os = "linux")]
 const STARTUP_PACKETS: usize = 240;
 
 /// How long the native decoder waits, its failed session closed, before
@@ -416,11 +424,33 @@ impl Drop for Native {
     }
 }
 
+/// The GPU an FFmpeg decoder runs on, and what software needs to take over.
+#[cfg(target_arch = "x86_64")]
+struct OnGpu {
+    gpu: crate::gpu::Gpu,
+    /// Owned copy of the stream parameters.
+    par: *mut ff::AVCodecParameters,
+    /// Packets sent before the first frame, as in [`Native`].
+    startup: Option<Vec<Packet>>,
+    /// The end of the stream was sent.
+    ended: bool,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for OnGpu {
+    fn drop(&mut self) {
+        // SAFETY: we own the parameters copy.
+        unsafe { ff::avcodec_parameters_free(&mut self.par) };
+    }
+}
+
 pub struct Decoder {
     /// FFmpeg decoder; null while the native decoder is active.
     ctx: *mut ff::AVCodecContext,
     #[cfg(target_os = "linux")]
     native: Option<Box<Native>>,
+    #[cfg(target_arch = "x86_64")]
+    gpu: Option<Box<OnGpu>>,
     /// Packets to feed the FFmpeg decoder before new ones (after a fallback).
     replay: std::collections::VecDeque<Packet>,
     /// End of stream goes in after `replay`, from `receive`: the fallback
@@ -580,6 +610,8 @@ impl Decoder {
             ctx: std::ptr::null_mut(),
             #[cfg(target_os = "linux")]
             native: None,
+            #[cfg(target_arch = "x86_64")]
+            gpu: None,
             replay: Default::default(),
             replay_end: false,
             name: String::new(),
@@ -610,6 +642,8 @@ impl Decoder {
             ctx: std::ptr::null_mut(),
             #[cfg(target_os = "linux")]
             native: None,
+            #[cfg(target_arch = "x86_64")]
+            gpu: None,
             replay: Default::default(),
             replay_end: false,
             name: String::new(),
@@ -662,6 +696,8 @@ impl Decoder {
             ctx: std::ptr::null_mut(),
             #[cfg(target_os = "linux")]
             native: None,
+            #[cfg(target_arch = "x86_64")]
+            gpu: None,
             replay: Default::default(),
             replay_end: false,
             name: String::new(),
@@ -760,6 +796,8 @@ impl Decoder {
             ctx: std::ptr::null_mut(),
             #[cfg(target_os = "linux")]
             native: None,
+            #[cfg(target_arch = "x86_64")]
+            gpu: None,
             replay: Default::default(),
             replay_end: false,
             name: String::new(),
@@ -837,7 +875,8 @@ impl Decoder {
         let video = kind == ff::AVMEDIA_TYPE_VIDEO;
         // SAFETY: as above.
         let interlaced = video && crate::info::interlaced(unsafe { &*par });
-        for cand in candidates(
+        #[allow(unused_mut)]
+        let mut ways = candidates(
             video,
             codec_id,
             format,
@@ -845,10 +884,20 @@ impl Decoder {
             native,
             hevc_10bit_hardware(),
             interlaced,
-        ) {
-            let hardware = matches!(cand, Candidate::NativeV4l2 | Candidate::Named(_, true));
+        );
+        #[cfg(target_arch = "x86_64")]
+        if video && hw == HwDecode::Auto && !(interlaced && codec_id == ff::AV_CODEC_ID_H264) {
+            let (gpu, name) = crate::gpu::ways(codec_id);
+            ways.splice(0..0, gpu.iter().map(|&way| Candidate::Gpu(way, name)));
+        }
+        for cand in ways {
+            let hardware = !matches!(cand, Candidate::Named(_, false) | Candidate::Default);
             let r = match cand {
                 Candidate::NativeV4l2 => Self::open_native(par, time_base, hw),
+                #[cfg(target_arch = "x86_64")]
+                Candidate::Gpu(way, name) => Self::open_on_gpu(way, name, par, time_base),
+                // FFmpeg's V4L2 decoders; a PC's video devices are webcams.
+                Candidate::Named(_, true) if fp_core::on_a_pc() => continue,
                 Candidate::Named(name, hardware) => {
                     // SAFETY: lookup returns a static descriptor or null.
                     let c = unsafe { ff::avcodec_find_decoder_by_name(name.as_ptr()) };
@@ -918,6 +967,8 @@ impl Decoder {
                 replay: Default::default(),
                 restarted: false,
             })),
+            #[cfg(target_arch = "x86_64")]
+            gpu: None,
             replay: Default::default(),
             replay_end: false,
             name,
@@ -945,6 +996,39 @@ impl Decoder {
         Err(Error::Unsupported("V4L2 needs Linux".into()))
     }
 
+    /// Opens the decoder `name` on the GPU.
+    #[cfg(target_arch = "x86_64")]
+    fn open_on_gpu(
+        way: crate::gpu::Way,
+        name: &CStr,
+        par: *const ff::AVCodecParameters,
+        time_base: ff::AVRational,
+    ) -> Result<Decoder> {
+        // SAFETY: par is valid for the call; copies it into a fresh
+        // allocation we own; the lookup gives a static descriptor or null.
+        unsafe {
+            let codec = ff::avcodec_find_decoder_by_name(name.as_ptr());
+            if codec.is_null() {
+                return Err(Error::Unsupported(format!("no decoder {name:?}")));
+            }
+            let on = Box::new(OnGpu {
+                gpu: crate::gpu::Gpu::open(way, &*par)?,
+                par: ff::avcodec_parameters_alloc(),
+                startup: Some(Vec::new()),
+                ended: false,
+            });
+            if on.par.is_null() || ff::avcodec_parameters_copy(on.par, par) < 0 {
+                return Err(Error::Unsupported("codec parameters copy".into()));
+            }
+            let mut dec = Self::try_open_with(codec, par, time_base, true, false, false, |ctx| {
+                on.gpu.attach(ctx)
+            })?;
+            dec.name = format!("{} ({})", way.name(), dec.name);
+            dec.gpu = Some(on);
+            Ok(dec)
+        }
+    }
+
     /// Opens `codec`; `all_views`: an HEVC decoder gives every view of
     /// MV-HEVC, not the base view alone.
     fn try_open(
@@ -954,6 +1038,22 @@ impl Decoder {
         hardware: bool,
         stills: bool,
         all_views: bool,
+    ) -> Result<Decoder> {
+        Self::try_open_with(codec, par, time_base, hardware, stills, all_views, |_| {
+            Ok(())
+        })
+    }
+
+    /// [`Decoder::try_open`], with `prepare` run on the context before it
+    /// opens.
+    fn try_open_with(
+        codec: *const ff::AVCodec,
+        par: *const ff::AVCodecParameters,
+        time_base: ff::AVRational,
+        hardware: bool,
+        stills: bool,
+        all_views: bool,
+        prepare: impl FnOnce(*mut ff::AVCodecContext) -> Result<()>,
     ) -> Result<Decoder> {
         // SAFETY: standard decoder setup; ctx freed by Decoder::drop or here.
         unsafe {
@@ -966,6 +1066,8 @@ impl Decoder {
                 ctx,
                 #[cfg(target_os = "linux")]
                 native: None,
+                #[cfg(target_arch = "x86_64")]
+                gpu: None,
                 replay: Default::default(),
                 replay_end: false,
                 name,
@@ -990,6 +1092,7 @@ impl Decoder {
                 "decoder parameters",
             )?;
             (*ctx).pkt_timebase = time_base;
+            prepare(ctx)?;
             if stills {
                 // Only keyframes (the first picture after a seek is one),
                 // skipping the rest unparsed past their headers, and no
@@ -1161,6 +1264,94 @@ impl Decoder {
         Ok(())
     }
 
+    /// Hands over from a decoder the GPU can't go on with to the next way
+    /// it decodes, or to software, replaying startup packets into it.
+    #[cfg(target_arch = "x86_64")]
+    fn leave_gpu(&mut self, why: &Error) -> Result<()> {
+        let Some(mut on) = self.gpu.take() else {
+            return Ok(());
+        };
+        let startup = on.startup.take();
+        log::warn!(
+            "{}: {why}; trying another decoder{}",
+            self.name,
+            if startup.is_some() {
+                ""
+            } else {
+                " (resumes at the next keyframe)"
+            }
+        );
+        // SAFETY: our own context, null afterwards; it goes before the GPU
+        // it uses.
+        unsafe { ff::avcodec_free_context(&mut self.ctx) };
+        if std::mem::take(&mut self.hardware) {
+            HW_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+        }
+        // SAFETY: our copy of the parameters.
+        let (ways, name) = crate::gpu::ways(unsafe { (*on.par).codec_id });
+        let tried = ways.iter().position(|&w| w == on.gpu.way);
+        let mut next = ways[tried.map_or(ways.len(), |i| i + 1)..]
+            .iter()
+            .find_map(|&way| {
+                Self::open_on_gpu(way, name, on.par, self.time_base)
+                    .inspect_err(|e| log::info!("decoder unavailable: {e}"))
+                    .ok()
+            })
+            .map_or_else(
+                || Self::open_with(on.par, self.time_base, HwDecode::Off, false),
+                Ok,
+            )?;
+        std::mem::swap(&mut self.ctx, &mut next.ctx);
+        std::mem::swap(&mut self.hardware, &mut next.hardware);
+        self.name = std::mem::take(&mut next.name);
+        self.gpu = next.gpu.take();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.gpu.share = on.gpu.share;
+        }
+        self.hardware_error = (!self.hardware).then(|| why.to_string());
+        let rest = std::mem::take(&mut self.replay);
+        self.replay = startup.into_iter().flatten().chain(rest).collect();
+        self.replay_end = on.ended;
+        log::info!("now decoding with {}", self.name);
+        Ok(())
+    }
+
+    /// Sends a packet to the decoder on the GPU: `None` when another took
+    /// over, which hasn't had the packet.
+    #[cfg(target_arch = "x86_64")]
+    fn send_to_gpu(&mut self, pkt: *const ff::AVPacket) -> Result<Option<bool>> {
+        let sent = self.send_ffmpeg(pkt);
+        let Some(on) = self.gpu.as_mut() else {
+            return Ok(None);
+        };
+        let accepted = match sent {
+            Ok(_) if on.gpu.refused() => {
+                self.leave_gpu(&Error::Unsupported("the GPU refused the stream".into()))?;
+                return Ok(None);
+            }
+            Ok(accepted) => accepted,
+            Err(e) => {
+                self.leave_gpu(&e)?;
+                return Ok(None);
+            }
+        };
+        if !accepted {
+            return Ok(Some(false));
+        }
+        if pkt.is_null() {
+            on.ended = true;
+        } else if let Some(s) = on.startup.as_mut() {
+            let copy = Packet::new();
+            // SAFETY: adds a reference to the caller's packet.
+            if s.len() < STARTUP_PACKETS && unsafe { ff::av_packet_ref(copy.as_ptr(), pkt) } >= 0 {
+                s.push(copy);
+            } else {
+                on.startup = None;
+            }
+        }
+        Ok(Some(true))
+    }
+
     /// Sends the startup packets kept for a native decoder started again
     /// ([`Decoder::fall_back`]) before any new one: `Ok(false)` while it is
     /// full, as [`Decoder::send`].
@@ -1261,13 +1452,25 @@ impl Decoder {
             bsf.send(pkt)?;
             bsf.drain(|_| Ok(()))?;
         }
-        while let Some(p) = self.replay.front() {
-            if !self.send_ffmpeg(p.as_ptr())? {
-                return Ok(false);
+        loop {
+            let again = self.replay.front().map(|p| p.as_ptr().cast_const());
+            let next = again.unwrap_or(pkt);
+            #[cfg(target_arch = "x86_64")]
+            let accepted = if self.gpu.is_some() {
+                match self.send_to_gpu(next)? {
+                    Some(accepted) => accepted,
+                    None => continue,
+                }
+            } else {
+                self.send_ffmpeg(next)?
+            };
+            #[cfg(target_arch = "aarch64")]
+            let accepted = self.send_ffmpeg(next)?;
+            if again.is_none() || !accepted {
+                return Ok(accepted);
             }
             self.replay.pop_front();
         }
-        self.send_ffmpeg(pkt)
     }
 
     fn send_ffmpeg(&mut self, pkt: *const ff::AVPacket) -> Result<bool> {
@@ -1333,6 +1536,19 @@ impl Decoder {
         loop {
             // SAFETY: ctx is open; frame valid.
             let r = unsafe { ff::avcodec_receive_frame(self.ctx, frame.0) };
+            #[cfg(target_arch = "x86_64")]
+            if let Some(on) = self.gpu.as_ref() {
+                let failed = r < 0 && r != ff::AVERROR_EAGAIN && r != ff::AVERROR_EOF_;
+                if failed || on.gpu.refused() {
+                    let why = check(r, "decode on the GPU").err();
+                    let refused = || Error::Unsupported("the GPU refused the stream".into());
+                    self.leave_gpu(&why.filter(|_| failed).unwrap_or_else(refused))?;
+                    if self.replay_end {
+                        continue;
+                    }
+                    return Ok(None);
+                }
+            }
             if r == ff::AVERROR_EAGAIN {
                 if self.replay_end {
                     if self.send(std::ptr::null())? {
@@ -1358,7 +1574,25 @@ impl Decoder {
                 }
                 self.skip = None;
             }
-            if self.hardware {
+            #[cfg(target_arch = "x86_64")]
+            let on_gpu = self.gpu.is_some();
+            #[cfg(target_arch = "aarch64")]
+            let on_gpu = false;
+            #[cfg(target_arch = "x86_64")]
+            if let Some(on) = self.gpu.as_mut() {
+                // SAFETY: a decoded frame.
+                if let Err(e) = unsafe { on.gpu.take(frame.0) } {
+                    // SAFETY: our reference, given up.
+                    unsafe { ff::av_frame_unref(frame.0) };
+                    self.leave_gpu(&e)?;
+                    if self.replay_end {
+                        continue;
+                    }
+                    return Ok(None);
+                }
+                on.startup = None;
+            }
+            if self.hardware && !on_gpu {
                 copy_out(frame)?;
             }
             if let Some(rpus) = self.rpus.as_mut() {
@@ -1424,14 +1658,22 @@ impl Decoder {
     /// Lets the native hardware decoder lend its buffers as shared frames
     /// while [`shared_frames`] is on: the player's video decoder only, whose
     /// frames go to the renderer alone. Nothing for 3D pairing, which works
-    /// on copies.
+    /// on copies, but on a PC, where the GPU pairs the eyes. Fields are
+    /// put together in memory everywhere.
     pub(crate) fn share_frames(&mut self) {
-        if self.paired.is_some() {
+        if let Some(paired) = self.paired.as_mut() {
+            if fp_core::on_a_pc() && !matches!(paired, Paired::Deinterlace(_)) {
+                paired.inner().share_frames();
+            }
             return;
         }
         #[cfg(target_os = "linux")]
         if let Some(n) = self.native.as_mut() {
             n.dec.share_frames();
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(on) = self.gpu.as_mut() {
+            on.gpu.share = true;
         }
     }
 
@@ -1496,6 +1738,13 @@ impl Decoder {
         }
         self.replay.clear();
         self.replay_end = false;
+        #[cfg(target_arch = "x86_64")]
+        if let Some(on) = self.gpu.as_mut() {
+            on.ended = false;
+            if on.startup.is_some() {
+                on.startup = Some(Vec::new());
+            }
+        }
         if !self.ctx.is_null() {
             // SAFETY: ctx is open.
             unsafe { ff::avcodec_flush_buffers(self.ctx) };
@@ -1557,7 +1806,19 @@ mod tests {
     }
     use std::sync::atomic::AtomicBool;
 
+    /// Software: what no hardware decoder leaves on the machines these tests
+    /// run on, except on Windows, where the GPU may have one.
+    const SOFTWARE: HwDecode = if cfg!(windows) {
+        HwDecode::Off
+    } else {
+        HwDecode::Auto
+    };
+
     fn decode_all(name: &str, max: usize) -> (String, Vec<crate::VideoFrame>) {
+        decode_all_with(name, max, SOFTWARE)
+    }
+
+    fn decode_all_with(name: &str, max: usize, hw: HwDecode) -> (String, Vec<crate::VideoFrame>) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data")
             .join(name);
@@ -1568,7 +1829,7 @@ mod tests {
         )
         .unwrap();
         let vi = input.best_stream(ff::AVMEDIA_TYPE_VIDEO).unwrap();
-        let mut dec = Decoder::open(&input, vi, HwDecode::Auto).unwrap();
+        let mut dec = Decoder::open(&input, vi, hw).unwrap();
         let mut conv = FrameConverter::default();
         let mut pkt = Packet::new();
         let mut frame = Frame::new();
@@ -1865,6 +2126,62 @@ mod tests {
                 }
             }
             assert_eq!(frames, keyframes, "{name}");
+        }
+    }
+
+    /// On a PC whose GPU decodes them; elsewhere this compares software
+    /// with itself.
+    #[cfg(windows)]
+    #[test]
+    fn the_gpu_decodes_the_same_pictures() {
+        for name in [
+            "h264_aac_180_LR.mp4",
+            "hevc10_tb.mkv",
+            "av1_opus.webm",
+            "vp9.webm",
+        ] {
+            let (decoder, gpu) = decode_all_with(name, 60, HwDecode::Auto);
+            let (_, software) = decode_all(name, 60);
+            println!("{name}: {decoder}");
+            assert_eq!(gpu.len(), software.len(), "{name}");
+            for (g, s) in gpu.iter().zip(&software) {
+                assert_eq!((g.width, g.height, g.pts), (s.width, s.height, s.pts));
+                let (g, s) = (samples(g), samples(s));
+                for (plane, (g, s)) in g.iter().zip(&s).enumerate() {
+                    assert!(g == s, "{name}: plane {plane} differs");
+                }
+            }
+        }
+    }
+
+    /// The Y, U and V samples of a frame, however its layout keeps them.
+    #[cfg(windows)]
+    fn samples(f: &crate::VideoFrame) -> [Vec<u16>; 3] {
+        let ten_bit = f.layout.bytes_per_sample() == 2;
+        let planes: Vec<Vec<u16>> = f
+            .packed_planes()
+            .iter()
+            .map(|p| match ten_bit {
+                true => p
+                    .chunks(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect(),
+                false => p.iter().map(|&b| b.into()).collect(),
+            })
+            .collect();
+        match planes.as_slice() {
+            [y, u, v] => [y.clone(), u.clone(), v.clone()],
+            [y, uv] => {
+                // P010 keeps its 10 bits at the top.
+                let shift = if ten_bit { 6 } else { 0 };
+                let down = |s: &mut dyn Iterator<Item = &u16>| s.map(|v| v >> shift).collect();
+                [
+                    down(&mut y.iter()),
+                    down(&mut uv.iter().step_by(2)),
+                    down(&mut uv.iter().skip(1).step_by(2)),
+                ]
+            }
+            other => panic!("{} planes", other.len()),
         }
     }
 

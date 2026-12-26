@@ -1449,15 +1449,32 @@ impl Renderer {
             slot.frames.push(f.clone());
         }
         match f.layout {
-            fp_media::PixelLayout::Nv12 => {
+            #[cfg(target_arch = "x86_64")]
+            fp_media::PixelLayout::Nv12 | fp_media::PixelLayout::P010
+                if f.dovi.is_some() || f.shared_right().is_some() =>
+            {
+                self.copy_shared(f, p)?;
+                self.bind_video_set();
+                Ok(())
+            }
+            fp_media::PixelLayout::Nv12 | fp_media::PixelLayout::P010 => {
                 self.imports
-                    .nv12(&self.gpu, slot.cmd, p, (f.width, f.height))?;
+                    .nv12(&self.gpu, slot.cmd, p, (f.width, f.height), f.layout)?;
                 let desc = params::FrameDesc {
                     width: f.width,
                     height: f.height,
                     layout: f.layout,
                     color: f.color,
                 };
+                // The frame is bound again each time it is shown, and
+                // measured once.
+                if self.peak_measured != Some(f.id)
+                    && let Some(peak) = self.peak.as_mut()
+                    && let Some((views, layout)) = self.imports.nv12_views(p.buffer)
+                {
+                    peak.record_views(&self.gpu, slot.cmd, self.current, &desc, &views, layout);
+                    self.peak_measured = Some(f.id);
+                }
                 if slot.shared_bound.map(|(b, _)| b) != Some(p.buffer) || !slot.has_video {
                     slot.scene_set_dirty = true;
                 }
@@ -1487,6 +1504,82 @@ impl Renderer {
                 "decoder buffers of {other:?} frames"
             ))),
         }
+    }
+
+    /// Copies the shared frame `f`, its left or only picture `p`, into the
+    /// image set the frame in flight isn't reading: two views, to be side by
+    /// side, and Dolby Vision, to be turned into HDR there.
+    #[cfg(target_arch = "x86_64")]
+    fn copy_shared(&mut self, f: &Arc<VideoFrame>, p: &fp_media::SharedPicture) -> Result<()> {
+        if self.videos[self.video_cur]
+            .as_ref()
+            .is_some_and(|v| v.key == Some(f.id))
+        {
+            return Ok(());
+        }
+        let target = 1 - self.video_cur;
+        let slot = &mut self.slots[self.current];
+        let gpu = &self.gpu;
+        let storage = f.dovi.is_some() && self.dovi.is_some();
+        if VideoPlanes::copied_outputs(
+            &mut self.videos[target],
+            gpu,
+            f,
+            storage,
+            &mut slot.garbage,
+        )? {
+            self.video_gen[target] += 1;
+        }
+        let Some(set) = self.videos[target].as_mut() else {
+            return Ok(());
+        };
+        set.key = None;
+        let [luma, chroma] = set.images.as_slice() else {
+            return Err(crate::Error::Unsupported("planes to copy into".into()));
+        };
+        let planes = [luma.image, chroma.image];
+        let turn = |old, new, src, dst| {
+            for image in planes {
+                mem::barrier(gpu, slot.cmd, image, mem::range(0, 1), old, new, src, dst);
+            }
+        };
+        turn(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            mem::TOP,
+            mem::TRANSFER_WRITE,
+        );
+        let right = f.shared_right();
+        let width = if right.is_some() {
+            f.width / 2
+        } else {
+            f.width
+        };
+        let mut x = 0;
+        for view in [Some(p), right].into_iter().flatten() {
+            let size = (width, f.height);
+            self.imports
+                .copy(gpu, slot.cmd, view, f.layout, planes, x, size)?;
+            x += width;
+        }
+        turn(
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            mem::TRANSFER_WRITE,
+            mem::SHADER_READ,
+        );
+        set.desc.color = f.color;
+        if let (Some(d), Some(pass)) = (f.dovi.as_deref(), self.dovi.as_mut())
+            && pass.record(gpu, slot.cmd, target, f.layout, &set.images, d)
+        {
+            set.desc.color = crate::dovi::COLOR;
+        }
+        set.key = Some(f.id);
+        self.video_cur = target;
+        if let (Some(peak), Some(v)) = (self.peak.as_mut(), self.videos[target].as_ref()) {
+            peak.record(gpu, slot.cmd, self.current, v);
+        }
+        Ok(())
     }
 
     /// Shows the Q10C frame `f` in decoder buffer `p` by sampling it there
@@ -1663,6 +1756,13 @@ impl Renderer {
     /// Whether this GPU reads frames in the hardware decoder's own buffers
     /// instead of copies; see [`fp_media::set_shared_frames`].
     pub fn reads_decoder_buffers(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if self.gpu.decoder.is_some() {
+            return true;
+        }
+        #[cfg(windows)]
+        return self.gpu.memory_win32.is_some();
+        #[cfg(not(windows))]
         self.gpu.memory_fd.is_some()
     }
 
@@ -1988,14 +2088,15 @@ impl Renderer {
             .shared_bound
             .filter(|_| self.slots[self.current].has_video)
             .and_then(|(buffer, _)| self.imports.nv12_views(buffer));
-        let views: Vec<vk::ImageView> = match (shared, self.slot_video(self.current)) {
-            (Some([y, uv]), _) => vec![y, uv, dummy],
+        const READ: vk::ImageLayout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let views = match (shared, self.slot_video(self.current)) {
+            (Some(([y, uv], layout)), _) => vec![(y, layout), (uv, layout), (dummy, READ)],
             (None, Some(v)) => {
-                let mut vs: Vec<vk::ImageView> = v.images.iter().map(|i| i.views[0]).collect();
-                vs.resize(3, dummy);
+                let mut vs: Vec<_> = v.images.iter().map(|i| (i.views[0], READ)).collect();
+                vs.resize(3, (dummy, READ));
                 vs
             }
-            (None, None) => vec![dummy; 3],
+            (None, None) => vec![(dummy, READ); 3],
         };
         let slot = &mut self.slots[self.current];
         let ubo = [vk::DescriptorBufferInfo::default()
@@ -2004,10 +2105,10 @@ impl Renderer {
         let samplers = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
         let images: Vec<[vk::DescriptorImageInfo; 1]> = views
             .iter()
-            .map(|&v| {
+            .map(|&(view, layout)| {
                 [vk::DescriptorImageInfo::default()
-                    .image_view(v)
-                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+                    .image_view(view)
+                    .image_layout(layout)]
             })
             .collect();
         let subtitles = [vk::DescriptorImageInfo::default()
@@ -2251,6 +2352,13 @@ impl Renderer {
             && frame_desc.is_some();
         let crop = if flat { self.crop.shown(now) } else { [0.0; 2] };
         let mut p = params::build(&video, frame_desc.as_ref(), inv, crop);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let picture = frame_desc.map_or((1, 1), |d| (d.width.max(1), d.height.max(1)));
+            let bound = self.slots[slot_idx].shared_bound;
+            let plane = bound.and_then(|(buffer, _)| self.imports.plane_size(buffer));
+            params::part_of_planes(&mut p, picture, plane.unwrap_or(picture));
+        }
         self.screen_shape = flat.then(|| p.screen.xyz());
         if flat && let Some((_, rect)) = &self.subtitles {
             p.overlay = Vec4::from(*rect);

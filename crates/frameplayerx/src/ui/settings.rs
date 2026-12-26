@@ -451,11 +451,14 @@ fn general(ui: &mut egui::Ui, v: &mut View) {
             Some(tr!("settings-hardware-decoding-desc")),
             &mut s.hardware_decoding,
         );
-        r.switch(
-            tr!("settings-free-decoder"),
-            Some(tr!("settings-free-decoder-desc")),
-            &mut s.free_decoder,
-        );
+        // Only the Frame's decoder is short of room.
+        if !fp_core::on_a_pc() {
+            r.switch(
+                tr!("settings-free-decoder"),
+                Some(tr!("settings-free-decoder-desc")),
+                &mut s.free_decoder,
+            );
+        }
         r.switch(
             tr!("settings-perf-overlay"),
             Some(tr!("settings-perf-panel-desc")),
@@ -624,17 +627,20 @@ fn display(ui: &mut egui::Ui, d: &mut fp_core::display::Display) {
     use fp_core::display::{EYE_RESOLUTIONS, Foveation, REFRESH_RATES};
     heading(ui, tr!("settings-display"));
     widgets::rows(ui, |r| {
-        r.row(
-            tr!("settings-refresh-rate"),
-            Some(tr!("settings-refresh-rate-desc")),
-            |ui| {
-                for hz in REFRESH_RATES.into_iter().rev() {
-                    if widgets::chip(ui, &format!("{hz} Hz"), d.refresh_rate == hz).clicked() {
-                        d.refresh_rate = hz;
+        // A PC streams at the rate set in SteamVR.
+        if !fp_core::on_a_pc() {
+            r.row(
+                tr!("settings-refresh-rate"),
+                Some(tr!("settings-refresh-rate-desc")),
+                |ui| {
+                    for hz in REFRESH_RATES.into_iter().rev() {
+                        if widgets::chip(ui, &format!("{hz} Hz"), d.refresh_rate == hz).clicked() {
+                            d.refresh_rate = hz;
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+        }
         r.row(
             tr!("settings-render-resolution"),
             Some(tr!("settings-render-resolution-desc")),

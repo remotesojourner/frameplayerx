@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Installs FramePlayerX on a Steam Frame from Desktop Mode
 and adds it to the Steam library. No Developer Mode, PC or SSH needed.
+On a Linux PC it installs the PC version and adds it to the app menu.
 
-Runs on the headset as the normal user, with the Python 3 that SteamOS ships
-(standard library only). Install-FramePlayerX.desktop downloads it from the
+Runs as the normal user, with the Python 3 that SteamOS ships (standard
+library only). Install-FramePlayerX.desktop downloads it from the
 latest release and runs it in a terminal, Uninstall-FramePlayerX.desktop
 the same with --remove, install.sh the same with any options; by hand:
 
@@ -23,7 +24,8 @@ the folders they start from, and leftovers such as <dir>.old or
 <dir>.release-build3; folders ending in .keep are left alone, and settings,
 profiles and videos live elsewhere), then add or update the Steam library
 entry with its artwork. With --name-suffix (a test copy) other copies are
-left alone.
+left alone. A PC has no library entries to look through or add: there it is
+an entry in the app menu, and the folder is ~/.local/opt/frameplayerx.
 
 The library entry is added one of two ways (--steam):
   live  through the Steam client's local DevTools port (127.0.0.1:8080), the
@@ -79,6 +81,12 @@ APPS = {
         # merely holds a launcher, such as Downloads, is never taken for one.
         'folder_word': 'frameplayer',
     },
+}
+
+# What differs for the PC version.
+PC = {
+    'asset': re.compile(r'^frameplayerx-.*-linux\.zip$'),
+    'icons': ['icon.png'],
 }
 
 # (file in the release's art folder, file in Steam's config/grid/, DevTools asset type)
@@ -536,6 +544,34 @@ def copy_art(cfg, art_dir, aid):
     return copied
 
 
+# ---------------------------------------------------------------- app menu
+
+def menu_entry(name):
+    """The app menu's file for the copy called name."""
+    data = os.environ.get('XDG_DATA_HOME') or os.path.join(HOME, '.local/share')
+    return os.path.join(data, 'applications', re.sub(r'\W+', '-', name.lower()).strip('-') + '.desktop')
+
+
+def add_to_menu(name, exe, icon):
+    # Escaped twice: inside Exec's quotes, then as any value of the file.
+    command = re.sub(r'(["`$\\])', r'\\\1', exe).replace('\\', '\\\\').replace('%', '%%')
+    lines = ['[Desktop Entry]', 'Type=Application', f'Name={name}', f'Exec="{command}"',
+             'Categories=AudioVideo;Video;Player;', 'StartupWMClass=frameplayerx']
+    if icon:
+        lines.append('Icon=' + icon.replace('\\', '\\\\'))
+    path = menu_entry(name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def remove_from_menu(name):
+    try:
+        os.remove(menu_entry(name))
+    except FileNotFoundError:
+        pass
+
+
 # ------------------------------------------------- Steam DevTools ("live")
 
 class WS:
@@ -816,47 +852,61 @@ def add_to_steam(method, name, exe, start_dir, icon, art_dir):
     return 'file'
 
 
+def on_a_pc():
+    """Whether this is a PC, not a headset. With
+    FRAMEPLAYERX_INSTALL_ANY_ARCH any machine counts as one."""
+    return os.uname().machine == 'x86_64' and not os.environ.get('FRAMEPLAYERX_INSTALL_ANY_ARCH')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--app', choices=['all', *APPS], default='all')
     ap.add_argument('--zip', help='install this downloaded zip instead of fetching the latest release')
     ap.add_argument('--beta', action='store_true', help='install the newest release, betas included')
-    ap.add_argument('--dir', default=HOME, help='folder to install into (default: your home folder)')
+    ap.add_argument('--dir', help='folder to install into (default: your home folder, ~/.local/opt on a PC)')
     ap.add_argument('--name-suffix', default='', help='added to the library name, e.g. " (test)"')
-    ap.add_argument('--steam', choices=['auto', 'live', 'file', 'none'], default='auto')
+    ap.add_argument('--steam', choices=['auto', 'live', 'file', 'none'], default='auto',
+                    help='how to add it to the Steam library (never on a PC)')
     ap.add_argument('--repo', help='GitHub repository to check for releases (default: %(default)s)', default=REPO)
-    ap.add_argument('--remove', action='store_true', help='remove the app and its library entry')
+    ap.add_argument('--remove', action='store_true', help='remove the app and its library or menu entry')
     ap.add_argument('--purge', action='store_true',
                     help='with --remove: also delete the settings, sources and watch history')
     args = ap.parse_args()
     if args.purge and not args.remove:
         ap.error('--purge only goes with --remove')
 
-    if os.uname().machine != 'aarch64' and not os.environ.get('FRAMEPLAYERX_INSTALL_ANY_ARCH'):
-        raise Fail(f'This installer is for the Steam Frame; this machine is {os.uname().machine}.')
+    pc = on_a_pc()
+    if not pc and os.uname().machine != 'aarch64' and not os.environ.get('FRAMEPLAYERX_INSTALL_ANY_ARCH'):
+        raise Fail(f'FramePlayerX runs on the Steam Frame and on x86_64 PCs; this machine is {os.uname().machine}.')
 
-    keys = list(APPS) if args.app == 'all' else [args.app]
+    apps = {k: {**app, **PC} for k, app in APPS.items()} if pc else APPS
+    keys = list(apps) if args.app == 'all' else [args.app]
     if args.zip:
-        match = [k for k in APPS if APPS[k]['asset'].match(os.path.basename(args.zip))]
+        match = [k for k in apps if apps[k]['asset'].match(os.path.basename(args.zip))]
         if not match:
-            raise Fail(f'The zip filename does not match FramePlayerX release assets ({APPS["frameplayerx"]["asset"].pattern}).')
+            raise Fail(f'The zip filename does not match FramePlayerX release assets ({apps["frameplayerx"]["asset"].pattern}).')
         keys = match
-    parent = os.path.abspath(os.path.expanduser(args.dir))
+    if pc:
+        args.steam = 'none'
+    parent = os.path.abspath(os.path.expanduser(args.dir or ('~/.local/opt' if pc else HOME)))
     cache = os.path.join(HOME, '.cache/frameplayerx-installer')
     os.makedirs(cache, exist_ok=True)
     methods = set()
 
     for key in keys:
-        app = APPS[key]
+        app = apps[key]
         name = app['name'] + args.name_suffix
         dest = os.path.join(parent, app['dir'])
         exe = os.path.join(dest, app['exe'])
         say(f'\n{name}')
+        # Swapping or removing the folder would take the library with it.
+        if os.path.realpath(dest) in map(os.path.realpath, data_dirs()):
+            raise Fail(f"{dest} is where {name} keeps its settings or library, so it can't go there. Use another --dir.")
 
         if args.remove:
             if running(app, dest):
                 raise Fail(f"{name} is running. Close it, then run this again.")
-            if not ask(f'Remove {name} from this headset and from your Steam library?'):
+            if not ask(f'Remove {name} from this {"PC" if pc else "headset and from your Steam library"}?'):
                 raise Fail('Nothing was removed.')
             ids = set()
             if args.steam in ('auto', 'live'):
@@ -873,6 +923,8 @@ def main():
                     methods.add('file')
             if args.steam != 'none':
                 remove_art(ids | {app_id(name, exe)})
+            if pc:
+                remove_from_menu(name)
             shutil.rmtree(dest, ignore_errors=True)
             shutil.rmtree(dest + '.old', ignore_errors=True)
             say(f"  Removed {dest}{' and its library entry' if ids else ''}.")
@@ -928,8 +980,11 @@ def main():
             # The swap kept the replaced version until the new one was in.
             shutil.rmtree(dest + '.old', ignore_errors=True)
 
+        icon = next((p for p in (os.path.join(dest, i) for i in app['icons']) if os.path.isfile(p)), '')
+        if pc:
+            add_to_menu(name, exe, icon)
+            say('  Added to your app menu.')
         if args.steam != 'none':
-            icon = next((p for p in (os.path.join(dest, i) for i in app['icons']) if os.path.isfile(p)), '')
             methods.add(add_to_steam(args.steam, name, exe, dest, icon, os.path.join(dest, app['art'])))
 
     # An install that failed keeps its download, so the next try is quicker.

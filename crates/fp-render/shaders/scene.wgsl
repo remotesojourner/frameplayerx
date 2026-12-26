@@ -739,7 +739,8 @@ fn dithered(c: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     // How much light a step is there: sRGB's slope, near enough in the dark,
     // where bands show, and less than it in bright parts.
     let level = max(vec3<f32>(1.0 / 12.92), 1.38 * sqrt(c)) / 255.0;
-    return max(c + (n - 0.5) * level, vec3<f32>(0.0));
+    // Black is left alone: some GPUs round up to the first step early.
+    return select(max(c + (n - 0.5) * level, vec3<f32>(0.0)), c, c <= vec3<f32>(0.0));
 }
 
 // What is round a flat screen (and the menus) where nothing else is drawn:

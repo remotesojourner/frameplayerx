@@ -3,6 +3,7 @@
 use crate::RemoteError;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
@@ -32,7 +33,8 @@ fn valid_token(t: &str) -> bool {
 }
 
 /// Loads the token at `path`, or creates and persists a new one (mode 0600)
-/// when the file is missing or does not hold a valid token.
+/// when the file is missing or does not hold a valid token. On Windows the
+/// folder it is in, the user's own, keeps others out.
 pub fn load_or_create(path: &Path) -> Result<String, RemoteError> {
     let err = |source| RemoteError::TokenFile {
         path: path.to_path_buf(),
@@ -41,6 +43,7 @@ pub fn load_or_create(path: &Path) -> Result<String, RemoteError> {
     match fs::read_to_string(path) {
         Ok(s) if valid_token(s.trim()) => {
             // Tighten permissions left loose by hand edits or old versions.
+            #[cfg(unix)]
             if let Ok(meta) = fs::metadata(path)
                 && meta.permissions().mode() & 0o077 != 0
             {
@@ -71,14 +74,13 @@ pub fn store(path: &Path, token: &str) -> Result<(), RemoteError> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(err)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut f = options.open(&tmp).map_err(err)?;
     // The file may have pre-existed with other permissions.
+    #[cfg(unix)]
     f.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(err)?;
     f.write_all(token.as_bytes()).map_err(err)?;
@@ -121,6 +123,7 @@ mod tests {
         assert!(constant_time_eq(b"", b""));
     }
 
+    #[cfg(unix)]
     #[test]
     fn persists_with_owner_only_permissions() {
         let dir = std::env::temp_dir().join(format!("fp-remote-token-{}", std::process::id()));

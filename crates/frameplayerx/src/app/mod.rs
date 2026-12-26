@@ -383,7 +383,7 @@ pub struct App {
     /// said once it can be read, not behind SteamVR's dashboard.
     already_open: bool,
     /// Removable drives seen at the last check, and when that was.
-    mounts: Vec<std::path::PathBuf>,
+    mounts: Vec<fp_core::volume::Volume>,
     mounts_checked: Instant,
     /// Drives FramePlayerX has tried to mount since they were inserted.
     mount_tried: Vec<String>,

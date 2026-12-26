@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Install · FramePlayerX</title>
-  <meta name="description" content="Install FramePlayerX on your Steam Frame: on the headset in Desktop Mode with no PC, or from a PC with Frame Control or a terminal.">
+  <meta name="description" content="Install FramePlayerX on your Steam Frame, in Desktop Mode with no PC or from a PC, or install the PC version on Windows or Linux.">
   <meta name="theme-color" content="#0a0c16">
   <link rel="canonical" href="https://frameplayerx.org.uk/install">
   <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="FramePlayerX">
   <meta property="og:title" content="Install · FramePlayerX">
-  <meta property="og:description" content="Install FramePlayerX on your Steam Frame: on the headset in Desktop Mode with no PC, or from a PC with Frame Control or a terminal.">
+  <meta property="og:description" content="Install FramePlayerX on your Steam Frame, in Desktop Mode with no PC or from a PC, or install the PC version on Windows or Linux.">
   <meta property="og:url" content="https://frameplayerx.org.uk/install">
   <meta property="og:image" content="https://frameplayerx.org.uk/media/og.jpg">
   <meta property="og:image:width" content="1200">
@@ -57,78 +57,86 @@
   <main id="main">
     <div class="wrap page-head">
       <h1>Install</h1>
-      <p>FramePlayerX is free. Each way below installs the latest release and adds it to your Steam library. Developer Mode is needed only to install from a PC.</p>
+      <p>FramePlayerX is free. It runs standalone on the headset, or on your PC through SteamVR. You can have both.</p>
     </div>
 
     <section class="section" aria-label="Ways to install">
-      <div class="wrap install-grid">
-        <div class="install-main">
+      <div class="wrap">
+        <div class="install-grid">
           <article class="install-card main">
-            <span class="tag">No PC needed</span>
-            <h2 class="card-title">On the headset</h2>
-            <ol class="steps">
-              <li><span>In Desktop Mode, open this page in the headset's browser.</span></li>
-              <li>
-                <div>
-                  Download the installer.
-                  <br>
-                  <a class="btn btn-primary" href="https://github.com/remotesojourner/frameplayerx/releases/latest/download/Install-FramePlayerX.desktop">
-                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10.5M5.5 9l4.5 4.5L14.5 9M4 17h12"/></svg>
-                    Download installer
-                  </a>
-                </div>
-              </li>
-              <li><span>Open <code>Install-FramePlayerX.desktop</code> from your Downloads folder and confirm that you trust it.</span></li>
-            </ol>
-            <div class="command">
-              <p>Or skip the download: open Konsole, paste this (right-click › Paste) and press Enter.</p>
-              <div class="command-row">
-                <pre><code id="install-command">curl -fsSL https://frameplayerx.org.uk/install.sh | bash</code></pre>
-                <button class="btn btn-secondary" type="button" data-copy="install-command" aria-live="polite" hidden>Copy</button>
-              </div>
+            <div class="card-head">
+              <h2 id="headset-title" class="card-title">On the headset</h2>
+              <span class="tag">Standalone</span>
             </div>
-            <p class="note">Either way, a terminal window installs FramePlayerX and may ask to close Steam for a moment. The app then shows up in Gaming Mode.</p>
+            <a class="btn btn-primary" href="https://github.com/remotesojourner/frameplayerx/releases/latest/download/Install-FramePlayerX.desktop">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10.5M5.5 9l4.5 4.5L14.5 9M4 17h12"/></svg>
+              Download installer
+            </a>
+            <ol class="steps">
+              <li><span>In Desktop Mode, open this page in the headset's browser and press the button.</span></li>
+              <li><span>Open the downloaded file and confirm that you trust it.</span></li>
+              <li><span>Start FramePlayerX from your Steam library.</span></li>
+            </ol>
+            <div class="or-command">
+              <p>Or paste this into Konsole:</p>
+              <button class="btn btn-secondary btn-small" type="button" data-copy="install-command-headset" aria-live="polite" hidden><span>Copy</span></button>
+              <pre><code id="install-command-headset">curl -fsSL https://frameplayerx.org.uk/<wbr>install.sh | bash</code></pre>
+            </div>
           </article>
-          <div class="after-install">
-            <p><strong>Then</strong> start it from your Steam library. Browse the headset and its cards under <strong>On this device</strong>, and add a folder library or a media server under <strong>Sources › Add source</strong>.</p>
-            <p><strong>To update</strong>, open <strong>Settings › Updates</strong>, press <strong>Download and install</strong> when a new version is listed, then <strong>Restart now</strong>.</p>
-            <p>Betas and installing a zip by hand are under <a href="/guide/install">Install</a> in the user guide, and removing it under <a href="/guide/uninstall">Uninstall</a>.</p>
+          <article class="install-card">
+            <div class="card-head">
+              <h2 id="pc-title" class="card-title">Windows PC</h2>
+              <span class="tag">Through SteamVR</span>
+            </div>
+            <a class="btn btn-primary" href="https://github.com/remotesojourner/frameplayerx/releases/latest/download/FramePlayerX-Setup.exe">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10.5M5.5 9l4.5 4.5L14.5 9M4 17h12"/></svg>
+              Download for Windows
+            </a>
+            <ol class="steps">
+              <li><span>Run the setup program. If Windows says that it protected your PC, press <strong>More info</strong>, then <strong>Run anyway</strong>.</span></li>
+              <li><span>Start FramePlayerX from the Start menu.</span></li>
+              <li><span>Connect the headset to the PC with Steam Link.</span></li>
+            </ol>
+            <p class="note">Needs SteamVR, and Windows 10 or 11.</p>
+          </article>
+          <article class="install-card">
+            <div class="card-head">
+              <h2 class="card-title">Linux PC</h2>
+              <span class="tag">Through SteamVR</span>
+            </div>
+            <button class="btn btn-primary" type="button" data-copy="install-command" aria-live="polite" hidden>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M13 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/></svg>
+              <span>Copy command</span>
+            </button>
+            <pre><code id="install-command">curl -fsSL https://frameplayerx.org.uk/<wbr>install.sh | bash</code></pre>
+            <ol class="steps">
+              <li><span>Paste the command into a terminal and press Enter.</span></li>
+              <li><span>Start FramePlayerX from the app menu.</span></li>
+              <li><span>Connect the headset to the PC with Steam Link.</span></li>
+            </ol>
+            <p class="note">Needs SteamVR, and a <a href="/guide/on-a-pc#graphics-drivers-on-linux">graphics driver</a> that decodes video.</p>
+          </article>
+        </div>
+
+        <div class="install-more">
+          <h2>Onto the headset from a PC</h2>
+          <p>Both ways need Developer Mode on the headset: Steam Settings › System › Developer Mode.</p>
+          <div class="install-ways">
+            <article class="install-card">
+              <h3 class="card-title">With Frame Control</h3>
+              <p>Pair the headset once with <a href="https://github.com/saphid/frame-control">Frame Control</a>, then press this in your PC's browser.</p>
+              <a class="btn btn-secondary" href="frame-control://install?manifest=https%3A%2F%2Fgithub.com%2Fremotesojourner%2Fframeplayerx%2Freleases%2Flatest%2Fdownload%2Fframeplayerx.json">Install with Frame Control</a>
+            </article>
+            <article class="install-card">
+              <h3 class="card-title">From a terminal</h3>
+              <p>Get <code>frameplayerx-install</code> from the <a href="https://github.com/remotesojourner/frameplayerx/releases/latest">latest release</a>. Pair once with the headset's IP address, while it shows Steam Settings › Developer › Pair new host. Then install.</p>
+              <pre><code>frameplayerx-install pair 192.168.0.68
+frameplayerx-install</code></pre>
+            </article>
           </div>
         </div>
-        <div class="install-side">
-          <article class="install-card">
-            <h2 class="card-title">From a PC with Frame Control</h2>
-            <ol class="steps">
-              <li><span>Turn on Developer Mode on the headset: Steam Settings › System › Developer Mode.</span></li>
-              <li><span>Pair the headset once with <a href="https://github.com/saphid/frame-control">Frame Control</a> on your PC.</span></li>
-              <li>
-                <div>
-                  Press the button in your PC's browser.
-                  <br>
-                  <a class="btn btn-secondary" href="frame-control://install?manifest=https%3A%2F%2Fgithub.com%2Fremotesojourner%2Fframeplayerx%2Freleases%2Flatest%2Fdownload%2Fframeplayerx.json">Install with Frame Control</a>
-                </div>
-              </li>
-            </ol>
-          </article>
-          <article class="install-card">
-            <h2 class="card-title">From a PC's terminal</h2>
-            <ol class="steps">
-              <li><span>Turn on Developer Mode, and download <code>frameplayerx-install</code> for your PC from the <a href="https://github.com/remotesojourner/frameplayerx/releases/latest">latest release</a>.</span></li>
-              <li>
-                <div>
-                  On the headset, open Steam Settings › Developer › Pair new host and keep it showing. Then pair once, with the headset's IP address:
-                  <pre><code>frameplayerx-install pair 192.168.0.68</code></pre>
-                </div>
-              </li>
-              <li>
-                <div>
-                  Install the latest release:
-                  <pre><code>frameplayerx-install</code></pre>
-                </div>
-              </li>
-            </ol>
-          </article>
-        </div>
+
+        <p class="after-install">Your videos are under <strong>On this device</strong>, and new versions under <strong>Settings › Updates</strong>. The user guide has <a href="/guide/install">betas and other ways to install</a>, <a href="/guide/on-a-pc">what's different on a PC</a> and <a href="/guide/uninstall">uninstalling</a>.</p>
       </div>
     </section>
   </main>
