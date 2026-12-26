@@ -1608,9 +1608,18 @@ fn read_again_at(sh: &Shared, t: f64, seek: bool) {
         sh.buffering.store(true, Ordering::Release);
         sh.skipping_damaged.store(false, Ordering::Release);
     }
-    sh.clock.pause();
-    sh.clock.set(t);
+    hold_clock_at(sh, t);
     sh.read_to.store(t.to_bits(), Ordering::Relaxed);
+}
+
+/// Holds the clock at `t`, unless a newer seek waits: the clock is at that
+/// one's target already, and would go back.
+fn hold_clock_at(sh: &Shared, t: f64) {
+    let c = sh.ctl();
+    if c.seek.is_none() {
+        sh.clock.pause();
+        sh.clock.set(t);
+    }
 }
 
 fn jump_aborted(sh: &Shared) -> bool {
@@ -1923,8 +1932,7 @@ fn jump_damaged(
         sh.frames().clear();
         *lock(&sh.seek_floor) = None;
         sh.buffering.store(true, Ordering::Release);
-        sh.clock.pause();
-        sh.clock.set(t_good);
+        hold_clock_at(sh, t_good);
         let new_serial = sh.serial.fetch_add(1, Ordering::AcqRel) + 1;
         sh.vpkts.push_many(new_serial, remaining);
         let kept_audio = audio.into_iter().filter(|item| match item {
@@ -2700,6 +2708,36 @@ mod tests {
         let at = p.position();
         src.stuck.store(false, Ordering::Release);
         assert_eq!(at, 1.2);
+    }
+
+    #[test]
+    fn a_seek_during_another_never_goes_back_to_the_first() {
+        let src = Arc::new(Stuck {
+            src: crate::ts_fixture::h264_aac_ts(0.0),
+            stuck: AtomicBool::new(false),
+        });
+        let config = PlayerConfig {
+            start_paused: true,
+            ..cfg()
+        };
+        let p = Player::open(src.clone(), "stream.ts", config, |_| Tracks::default()).unwrap();
+        run(&p, 2.0, |_, f| f.is_some());
+        src.stuck.store(true, Ordering::Release);
+        p.seek(0.0, false);
+        // Time for its thread to be at the first seek, waiting to read.
+        std::thread::sleep(Duration::from_millis(50));
+        p.seek(1.2, true);
+        src.stuck.store(false, Ordering::Release);
+        let mut furthest_back = f64::MAX;
+        run(&p, 3.0, |p, _| {
+            let until = Instant::now() + Duration::from_millis(10);
+            while Instant::now() < until {
+                furthest_back = furthest_back.min(p.position());
+            }
+            p.state() != PlayerState::Buffering
+        });
+        assert_eq!(p.state(), PlayerState::Paused);
+        assert!(furthest_back > 1.1, "went back to {furthest_back}");
     }
 
     #[test]
