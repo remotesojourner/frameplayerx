@@ -731,7 +731,7 @@ impl HttpClient {
         };
         let response = result.map_err(|e| {
             if self.opts.reach_once && is_connect_error(&e) {
-                log::warn!("{}: {e}", redact(&clean_url));
+                log::warn!("no connection: {e}");
                 return Failure::Fatal(Error::Unreachable(origin(&clean_url)));
             }
             if self.opts.reach_once && matches!(e, ureq::Error::Timeout(_)) {
