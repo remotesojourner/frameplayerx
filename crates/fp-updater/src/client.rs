@@ -257,13 +257,16 @@ pub fn clear_downloads(dir: &Path, current: &Version) -> Result<u64> {
 }
 
 /// The version a release's zip, or a part of it, is named for:
-/// `frameplayerx-0.25.0-beta.4-aarch64.zip`.
+/// `frameplayerx-headset-1.0.0-aarch64.zip`, or
+/// `frameplayerx-0.25.0-beta.4-aarch64.zip` up to 1.0.0-beta.1.
 fn downloaded_version(name: &str) -> Option<Version> {
     let name = name.strip_suffix(".part").unwrap_or(name);
-    let (version, _arch) = name
-        .strip_prefix("frameplayerx-")?
-        .strip_suffix(".zip")?
-        .rsplit_once('-')?;
+    let name = name.strip_prefix("frameplayerx-")?.strip_suffix(".zip")?;
+    let name = ["headset-", "pc-"]
+        .iter()
+        .find_map(|device| name.strip_prefix(device))
+        .unwrap_or(name);
+    let (version, _system) = name.rsplit_once('-')?;
     Version::parse(version).ok()
 }
 
@@ -1059,12 +1062,12 @@ mod tests {
         let old = [
             "frameplayerx-0.9.0-beta.8-aarch64.zip",
             "frameplayerx-0.24.0-aarch64.zip",
-            "frameplayerx-0.25.0-beta.3-aarch64.zip.part",
-            "frameplayerx-0.25.0-beta.4-aarch64.zip",
+            "frameplayerx-headset-0.25.0-beta.3-aarch64.zip.part",
+            "frameplayerx-pc-0.25.0-beta.4-windows.zip",
         ];
         let kept = [
             "frameplayerx-0.25.0-aarch64.zip",
-            "frameplayerx-0.25.0-beta.10-aarch64.zip.part",
+            "frameplayerx-headset-0.25.0-beta.10-aarch64.zip.part",
             "frameplayerx-notes.zip",
             "holiday-0.1.0-aarch64.zip",
         ];

@@ -2,9 +2,9 @@
 # Builds the FramePlayerX release for the Steam Frame and writes everything
 # needed to publish it into dist/:
 #
-#   dist/frameplayerx-<version>-aarch64.zip   the install archive
-#   dist/manifest.json                       update manifest (sign it!)
-#   dist/frameplayerx.json                   Frame Control install manifest
+#   dist/frameplayerx-headset-<version>-aarch64.zip   the install archive
+#   dist/manifest.json                               update manifest (sign it!)
+#   dist/frameplayerx.json                           Frame Control install manifest
 #
 # Usage: tools/package.sh [--url-base URL] [--notes FILE] [--key PREFIX.key]
 #   --url-base  where the zip will be downloadable (default: the GitHub
@@ -67,7 +67,8 @@ case "$max_glibc" in GLIBC_2.2[0-8]|GLIBC_2.1*|GLIBC_2.[0-9]) ;; *) echo "needs 
 # shellcheck disable=SC2016 # $ORIGIN is literal in an rpath
 readelf -d "$stage/frameplayerx" | grep -qE '(RPATH|RUNPATH).*\$ORIGIN/lib' || { echo "missing \$ORIGIN/lib rpath" >&2; exit 1; }
 
-zip="frameplayerx-$version-aarch64.zip"
+# Installers already out look for frameplayerx-*-aarch64.zip.
+zip="frameplayerx-headset-$version-aarch64.zip"
 rm -f "dist/$zip"
 (cd "$root/dist/stage" && find frameplayerx -print0 | sort -z | xargs -0 touch -d "@${SOURCE_DATE_EPOCH:-0}" && zip -qrX9 "$root/dist/$zip" frameplayerx)
 echo "== $(du -h "dist/$zip" | cut -f1) dist/$zip"

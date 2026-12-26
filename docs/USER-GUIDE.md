@@ -94,8 +94,10 @@ adds it to your Steam library and lists it under its **Sideloaded titles**.
 
 1. Turn on **Developer Mode** on the headset (Steam Settings › System ›
    Developer Mode).
-2. Download `frameplayerx-install` for your PC from the
-   [latest release](https://github.com/remotesojourner/frameplayerx/releases/latest).
+2. Download the `frameplayerx-headset-install` file for your PC from the
+   [latest release](https://github.com/remotesojourner/frameplayerx/releases/latest),
+   and rename it to `frameplayerx-install` (`frameplayerx-install.exe` on
+   Windows).
 3. On the headset, open Steam Settings › Developer › Pair new host and keep it
    showing.
 4. In a terminal on your PC, pair once with the headset's IP address, then
@@ -122,15 +124,16 @@ as `~/frameplayerx.old`.
 
 ### By hand
 
-Copy the release's zip to the headset, unzip it into your home folder, and add
+Copy `frameplayerx-headset-…-aarch64.zip` from the
+[latest release](https://github.com/remotesojourner/frameplayerx/releases/latest)
+to the headset, unzip it into your home folder, and add
 `~/frameplayerx/frameplayerx.sh` to Steam as a non-Steam game.
 
 ### Windows PC
 
-1. Download
-   [`FramePlayerX-Setup.exe`](https://github.com/remotesojourner/frameplayerx/releases/latest/download/FramePlayerX-Setup.exe)
-   and run it. If Windows says that it protected your PC, press **More info**,
-   then **Run anyway**.
+1. Download the [setup program](https://frameplayerx.org.uk/download/windows),
+   `FramePlayerX-PC-Setup`, and run it. If Windows says that it protected your
+   PC, press **More info**, then **Run anyway**.
 2. Start FramePlayerX from the Start menu, and connect the headset to the PC with
    Steam Link.
 
@@ -155,7 +158,7 @@ connected. [On a PC](#on-a-pc) has the rest.
 
 ### PC without installing
 
-Download the `-windows.zip` or `-linux.zip` file from the
+Download `frameplayerx-pc-…-windows.zip` or `frameplayerx-pc-…-linux.zip` from the
 [latest release](https://github.com/remotesojourner/frameplayerx/releases/latest)
 and unzip it. Put the `frameplayerx` folder where it can stay, but not in Program
 Files, where the app can't update itself, nor in `%LOCALAPPDATA%` or

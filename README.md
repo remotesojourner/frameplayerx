@@ -71,14 +71,14 @@ Every feature, in more detail, is on the website's [Features page](https://frame
 
    - **Frame Control, from a PC**: turn on Developer Mode (Steam Settings › System › Developer Mode), pair the headset once with [Frame Control](https://github.com/saphid/frame-control), then press its button in your PC's browser.
 
-   - **`frameplayerx-install`, from a PC's terminal**: turn on Developer Mode, and download `frameplayerx-install` for your PC from the [latest release](https://github.com/remotesojourner/frameplayerx/releases/latest). Open Steam Settings › Developer › Pair new host on the headset, keep it showing, and run:
+   - **`frameplayerx-install`, from a PC's terminal**: turn on Developer Mode, download the `frameplayerx-headset-install` file for your PC from the [latest release](https://github.com/remotesojourner/frameplayerx/releases/latest), and rename it to `frameplayerx-install`. Open Steam Settings › Developer › Pair new host on the headset, keep it showing, and run:
 
      ```bash
      frameplayerx-install pair 192.168.0.68    # once, with the headset's IP address
      frameplayerx-install                      # installs the latest release
      ```
 
-   - **The PC version, on a PC with SteamVR**: on Windows, download and run [`FramePlayerX-Setup.exe`](https://github.com/remotesojourner/frameplayerx/releases/latest/download/FramePlayerX-Setup.exe). On Linux, run the `curl` command above in a terminal. See [Windows PC](docs/USER-GUIDE.md#windows-pc) and [Linux PC](docs/USER-GUIDE.md#linux-pc).
+   - **The PC version, on a PC with SteamVR**: on Windows, download and run the [setup program](https://frameplayerx.org.uk/download/windows). On Linux, run the `curl` command above in a terminal. See [Windows PC](docs/USER-GUIDE.md#windows-pc) and [Linux PC](docs/USER-GUIDE.md#linux-pc).
 
 2. **Start it** from the Steam library on the headset, or from the Start or app menu on a PC. The videos on the headset or PC are under **On this device**; add a folder, a network share or a media server under **Sources › Add source**.
 

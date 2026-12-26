@@ -53,7 +53,7 @@ From a terminal:
 ```sh
 python3 frameplayerx-desktop-install.py                  # latest stable release
 python3 frameplayerx-desktop-install.py --beta           # newest release, betas too
-python3 frameplayerx-desktop-install.py --zip ~/Downloads/frameplayerx-1.0.0-aarch64.zip
+python3 frameplayerx-desktop-install.py --zip ~/Downloads/frameplayerx-headset-1.0.0-aarch64.zip
 python3 frameplayerx-desktop-install.py --dir ~/Apps --name-suffix " (test)"
 python3 frameplayerx-desktop-install.py --remove            # asks whether to keep your data
 python3 frameplayerx-desktop-install.py --remove --purge    # deletes it too

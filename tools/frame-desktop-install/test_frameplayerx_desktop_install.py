@@ -299,7 +299,7 @@ def release(tag, zip_file=True, draft=False):
     assets = [{'name': 'manifest.json', 'browser_download_url': 'https://example.com/m',
                'size': 1}]
     if zip_file:
-        assets.append({'name': f'frameplayerx-{version}-aarch64.zip',
+        assets.append({'name': f'frameplayerx-headset-{version}-aarch64.zip',
                        'browser_download_url': f'https://example.com/{tag}.zip',
                        'size': 123, 'digest': f'sha256:{version}'})
     return {'tag_name': tag, 'draft': draft, 'assets': assets}
@@ -314,7 +314,7 @@ class Downloads(unittest.TestCase):
         from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as d:
-            published = os.path.join(d, 'frameplayerx-1.0.0-aarch64.zip')
+            published = os.path.join(d, 'frameplayerx-headset-1.0.0-aarch64.zip')
             self.make_zip(published, [('frameplayerx/frameplayerx.sh', 0o100755, b'v1')])
             asset = {'name': os.path.basename(published), 'browser_download_url': Path(published).as_uri(),
                      'size': os.path.getsize(published), 'digest': 'sha256:' + fai.sha256(published)}
@@ -349,7 +349,7 @@ class ReleaseDiscovery(unittest.TestCase):
         found = [release('v0.6.0-beta.10'), release('v0.6.0-beta.9'), release('v0.5.1', zip_file=False),
                  release('v0.5.0'), release('nightly'), release('v0.4.0')]
         tag, name, url, size, digest = fai.latest_release(self.app, found)
-        self.assertEqual((tag, name, digest), ('v0.5.0', 'frameplayerx-0.5.0-aarch64.zip', '0.5.0'))
+        self.assertEqual((tag, name, digest), ('v0.5.0', 'frameplayerx-headset-0.5.0-aarch64.zip', '0.5.0'))
         self.assertEqual(fai.latest_release(self.app, found, beta=True)[0], 'v0.6.0-beta.10')
         found.append(release('v0.6.0'))
         self.assertEqual(fai.latest_release(self.app, found, beta=True)[0], 'v0.6.0')
@@ -383,8 +383,8 @@ class ReleaseDiscovery(unittest.TestCase):
 
     def test_published_digest(self):
         found = [release('v1.0.0'), release('v0.9.0-beta.1')]
-        self.assertEqual(fai.published_digest(found, 'frameplayerx-0.9.0-beta.1-aarch64.zip'), '0.9.0-beta.1')
-        self.assertIsNone(fai.published_digest(found, 'frameplayerx-0.1.0-aarch64.zip'))
+        self.assertEqual(fai.published_digest(found, 'frameplayerx-headset-0.9.0-beta.1-aarch64.zip'), '0.9.0-beta.1')
+        self.assertIsNone(fai.published_digest(found, 'frameplayerx-headset-0.1.0-aarch64.zip'))
 
 
 @unittest.skipIf(sys.platform == 'win32', 'the installer runs on Linux only')
