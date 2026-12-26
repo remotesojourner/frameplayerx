@@ -249,6 +249,8 @@ pub struct App {
     services: Services,
     pub ui: UiState,
     thumbs: ui::thumbs::Thumbs,
+    /// A toast said what the metadata worker is doing (see `poll_worker`).
+    worker_told: bool,
     /// The Up next card's pictures: a panel draws only textures loaded into
     /// its own context.
     skip_thumbs: ui::thumbs::Thumbs,
@@ -557,6 +559,7 @@ impl App {
                 ..UiState::default()
             },
             thumbs,
+            worker_told: false,
             skip_thumbs,
             panels,
             seek_preview: None,

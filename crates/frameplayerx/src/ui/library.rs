@@ -305,25 +305,13 @@ fn nav(ui: &mut egui::Ui, v: &mut View) {
                     .tip(&widgets::battery_text(b));
             }
             ui.label(clock);
-            if let Some(s) = &v.state.worker_status {
-                ui.label(
-                    RichText::new(s)
-                        .font(theme::font(Weight::Regular, 14.0))
-                        .color(theme::TEXT_3),
-                );
-            }
         });
     });
 }
 
 /// Opening, an error, or a recent message: a floating pill at the bottom.
 fn status_toast(ctx: &egui::Context, v: &mut View) {
-    let toast = v
-        .state
-        .toast
-        .as_ref()
-        .filter(|(_, t)| t.elapsed().as_secs_f32() < 6.0)
-        .map(|(s, _)| s.clone());
+    let toast = v.state.current_toast().map(str::to_string);
     let err = v.state.open_error.clone();
     let opening = v.state.opening.clone();
     if toast.is_none() && err.is_none() && opening.is_none() {
@@ -373,6 +361,7 @@ pub(crate) fn open_record(r: &MediaRecord) -> Action {
 pub(super) fn play_all(v: &View, g: &LibraryGrid) -> Vec<OpenRequest> {
     let q = fp_library::Query {
         limit: None,
+        offset: 0,
         ..g.query()
     };
     let records = v.services.library.search(&q).unwrap_or_default();
@@ -431,10 +420,17 @@ fn record_card(ui: &mut egui::Ui, v: &mut View, r: &MediaRecord, list: bool) -> 
     )
 }
 
-/// Cards for `records` laid out in rows, or a list of them.
-fn record_grid(ui: &mut egui::Ui, v: &mut View, records: &[MediaRecord]) {
+/// Cards for `records`, the part of a list that is `window`, laid out in
+/// rows, or a list of them; what to load of the list before them.
+fn record_grid(
+    ui: &mut egui::Ui,
+    v: &mut View,
+    records: &[MediaRecord],
+    window: &mut page::Window,
+) -> Option<std::ops::Range<usize>> {
     let list = v.settings.list_view;
-    page::tiles(ui, list, records.len(), page::LANDSCAPE.x, |ui, i| {
+    let width = page::LANDSCAPE.x;
+    window.tiles(ui, list, records.len(), width, PAGE, false, |ui, i| {
         let c = record_card(ui, v, &records[i], list);
         if c.open {
             v.actions.push(open_record(&records[i]));
@@ -442,7 +438,7 @@ fn record_grid(ui: &mut egui::Ui, v: &mut View, records: &[MediaRecord]) {
         if c.more {
             v.state.open_details(records[i].id);
         }
-    });
+    })
 }
 
 /// A titled sideways row of cards.
@@ -663,6 +659,20 @@ fn filters(ui: &mut egui::Ui, g: &mut LibraryGrid) -> bool {
     changed
 }
 
+/// Runs `g`'s query: how many videos it has, and those of its window.
+fn query_grid(v: &View, g: &mut LibraryGrid) {
+    let library = &v.services.library;
+    g.total = library.count(&g.query()).unwrap_or(0);
+    if g.window.first >= g.total {
+        // Fewer videos than there were.
+        g.window.first = 0;
+    }
+    g.results = Some(library.search(&g.query()).unwrap_or_default());
+}
+
+/// Videos a grid loads at a time.
+const PAGE: usize = 48;
+
 /// A searchable, filterable, sortable grid of library videos, paged, at
 /// `place` (see [`page::scroll`]). `empty` draws what an empty grid says
 /// when nothing filters it.
@@ -677,7 +687,7 @@ pub fn grid_page(
     ui.add_space(4.0);
     let mut changed = filters(ui, g);
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    let bar = ui.horizontal(|ui| {
         let picked = page::sort_bar(ui, sorts, &mut g.sort);
         let again = g.sort == Sort::Random && page::shuffle_again(ui);
         if picked || again {
@@ -689,34 +699,38 @@ pub fn grid_page(
         }
         page::count_and_view(
             ui,
+            g.total,
             &tr!("count-videos", count = g.total),
+            page::letters_for(g.sort == Sort::Title, g.total, &mut v.settings.show_letters),
             &mut v.settings.list_view,
-        );
+        )
     });
-    ui.add_space(12.0);
     if changed {
-        g.page_size = 48;
+        g.page_size = PAGE;
+        g.window.restart();
         g.results = None;
     }
     if g.results.is_none() {
-        let q = g.query();
-        g.total = v
-            .services
-            .library
-            .count(&fp_library::Query {
-                limit: None,
-                ..q.clone()
-            })
-            .unwrap_or(0);
-        g.results = Some(v.services.library.search(&q).unwrap_or_default());
+        query_grid(v, g);
     }
+    if bar.inner
+        && let Some(letter) = page::letters(ui)
+        && let Ok(at) = v.services.library.letter_start(&g.query(), letter)
+    {
+        let at = at.min(g.total.saturating_sub(1));
+        g.window.skip(g.window.start_of(at), at);
+        g.page_size = PAGE;
+        query_grid(v, g);
+    }
+    ui.add_space(12.0);
     let results = g.results.take().unwrap_or_default();
     let filtered = !g.search.trim().is_empty()
         || g.favorites_only
         || g.stereo_only
         || g.format_filter != FormatFilter::All;
     let mut more = false;
-    page::scroll_from(ui, place, changed, |ui| {
+    let mut before = None;
+    page::scroll_from(ui, place, g.window.take_offset(), |ui| {
         ui.add_space(4.0);
         if results.is_empty() {
             if filtered {
@@ -731,11 +745,19 @@ pub fn grid_page(
                 empty(ui, v);
             }
         }
-        record_grid(ui, v, &results);
-        more = results.len() < g.total && page::load_more(ui, false);
+        before = record_grid(ui, v, &results, &mut g.window);
+        let end = g.window.first + results.len();
+        more = end < g.total && page::load_more(ui, false);
     });
-    if more {
-        g.page_size += 48;
+    if let Some(items) = before {
+        g.page_size = if items.end == g.window.first {
+            g.page_size + items.len()
+        } else {
+            items.len()
+        };
+        g.window.first = items.start;
+    } else if more {
+        g.page_size += PAGE;
     } else {
         g.results = Some(results);
     }

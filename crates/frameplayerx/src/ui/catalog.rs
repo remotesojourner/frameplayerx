@@ -109,8 +109,8 @@ pub struct Grid {
     /// What the page is for, before any search, filter or sort: its tags
     /// ("Tagged ...") are not filters.
     pub base: CatalogQuery,
-    /// Sorted or filtered anew: the grid goes back to its top.
-    pub to_top: bool,
+    /// Which of the listing's items `items` are.
+    pub window: page::Window,
 }
 
 /// A grid's genres, years, studios and tags, asked for when its Filters
@@ -148,7 +148,7 @@ impl Grid {
             facets: Facets::Unasked,
             filters_open: false,
             lists: Default::default(),
-            to_top: false,
+            window: Default::default(),
         }
     }
 
@@ -229,7 +229,7 @@ impl Grid {
         self.query.limit = PAGE;
         self.query.ids.clear();
         self.order = None;
-        self.to_top = true;
+        self.window.restart();
         self.query.clone()
     }
 
@@ -239,9 +239,14 @@ impl Grid {
         matches!(self.facets, Facets::Unasked).then(|| self.query.clone())
     }
 
+    /// Where the items loaded end in the listing.
+    fn end(&self) -> usize {
+        self.window.first + self.items.len()
+    }
+
     /// The next page: of a shuffle, its next items by id.
     fn next_page(&self) -> CatalogQuery {
-        let start = self.items.len();
+        let start = self.end();
         let ids = self
             .order
             .as_ref()
@@ -308,6 +313,18 @@ pub enum Load {
     /// A page of a listing; past the first it adds to what is shown. A
     /// shuffle's first asks for its order too.
     Grid(CatalogQuery),
+    /// Part of a listing, in place of what is shown.
+    GridAt(CatalogQuery),
+    /// Items of a listing before those shown.
+    GridBefore(CatalogQuery),
+    /// The page of a listing where a letter starts, from the first item of
+    /// a row of `per_row` on. `total`: how many items the listing has.
+    Letter {
+        query: CatalogQuery,
+        letter: char,
+        per_row: usize,
+        total: usize,
+    },
     /// What a listing's library can be filtered by.
     Facets(CatalogQuery),
     /// A series with its seasons and one season's episodes (`season`, else
@@ -332,6 +349,34 @@ pub enum Mark {
     Played,
 }
 
+/// Where a page of a listing goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// In place of the items shown, as the listing's from `first` on;
+    /// scrolled to item `go_to`.
+    From {
+        first: usize,
+        go_to: Option<usize>,
+    },
+    /// Before the items shown, as the listing's from this one on.
+    Before(usize),
+    After,
+}
+
+impl Part {
+    /// The listing's first page, or one after those shown.
+    fn page(start: usize) -> Part {
+        if start > 0 {
+            Part::After
+        } else {
+            Part::From {
+                first: 0,
+                go_to: None,
+            }
+        }
+    }
+}
+
 /// A server's answer to a [`Load`].
 pub enum Loaded {
     Home(CatalogHome),
@@ -341,7 +386,7 @@ pub enum Loaded {
     },
     Grid {
         page: CatalogPage,
-        append: bool,
+        part: Part,
         /// A new shuffle's order.
         order: Option<Vec<String>>,
         /// Items asked for by id (a shuffle's): the order stays.
@@ -382,7 +427,7 @@ pub fn run(src: &dyn Catalog, load: &Load) -> fp_sources::Result<Loaded> {
                 limit: q.ids.len(),
                 ..q.clone()
             })?,
-            append: q.start > 0,
+            part: Part::page(q.start),
             order: None,
             by_id: true,
         },
@@ -406,17 +451,57 @@ pub fn run(src: &dyn Catalog, load: &Load) -> fp_sources::Result<Loaded> {
                     total: order.len(),
                     items,
                 },
-                append: false,
+                part: Part::page(0),
                 order: Some(order),
                 by_id: true,
             }
         }
         Load::Grid(q) => Loaded::Grid {
             page: src.items(q)?,
-            append: q.start > 0,
+            part: Part::page(q.start),
             order: None,
             by_id: false,
         },
+        Load::GridAt(q) => Loaded::Grid {
+            page: src.items(q)?,
+            part: Part::From {
+                first: q.start,
+                go_to: None,
+            },
+            order: None,
+            by_id: false,
+        },
+        Load::GridBefore(q) => Loaded::Grid {
+            page: src.items(q)?,
+            part: Part::Before(q.start),
+            order: None,
+            by_id: false,
+        },
+        Load::Letter {
+            query,
+            letter,
+            per_row,
+            total,
+        } => {
+            // Past the last item, the last one.
+            let at = src
+                .letter_start(query, *letter)?
+                .min(total.saturating_sub(1));
+            let first = at - at % per_row;
+            Loaded::Grid {
+                page: src.items(&CatalogQuery {
+                    start: first,
+                    limit: PAGE,
+                    ..query.clone()
+                })?,
+                part: Part::From {
+                    first,
+                    go_to: Some(at),
+                },
+                order: None,
+                by_id: false,
+            }
+        }
         Load::Facets(q) => Loaded::Facets(src.facets(q).map_err(|e| super::errors::source(&e))),
         // Extras are asked for beside the page's own requests, so they
         // don't hold it up.
@@ -527,7 +612,9 @@ impl CatalogView {
             let Body::Grid(g) = &mut p.body else { continue };
             g.filters_open = false;
             // What it was waiting for comes to no page.
-            g.to_top |= g.typed.take().is_some();
+            if g.typed.take().is_some() {
+                g.window.restart();
+            }
             if matches!(g.facets, Facets::Asked) {
                 g.facets = Facets::Unasked;
             }
@@ -616,28 +703,37 @@ impl CatalogView {
                 Body::Grid(g),
                 Loaded::Grid {
                     page,
-                    append,
+                    part,
                     order,
                     by_id,
                 },
             ) => {
                 let brought = page.items.len();
-                if append {
-                    g.items.extend(page.items);
-                } else {
-                    g.items = page.items;
+                match part {
+                    Part::After => g.items.extend(page.items),
+                    Part::Before(first) => {
+                        g.items.splice(..0, page.items);
+                        g.window.first = first;
+                    }
+                    Part::From { first, go_to } => {
+                        g.items = page.items;
+                        g.window.first = first;
+                        if let Some(at) = go_to {
+                            g.window.skip(first, at);
+                        }
+                    }
                 }
                 if order.is_some() {
                     g.order = order;
-                } else if !by_id && !append {
+                } else if !by_id && matches!(part, Part::From { .. }) {
                     g.order = None;
                 }
                 g.total = match &g.order {
                     Some(o) => o.len(),
                     // A server can count more than it lists (Emby, a
                     // playlist's videos): a page bringing none ends it.
-                    None if brought == 0 => g.items.len(),
-                    None => page.total.max(g.items.len()),
+                    None if brought == 0 && !matches!(part, Part::Before(_)) => g.end(),
+                    None => page.total.max(g.end()),
                 };
             }
             (Body::Grid(g), Loaded::Facets(f)) => {
@@ -716,19 +812,23 @@ impl CatalogView {
         let load = match &p.body {
             Body::Home { .. } => Load::Home,
             Body::Search { asked, .. } => Load::Search(asked.clone()),
-            Body::Grid(g) => Load::Grid(match &g.order {
-                // The same shuffle, brought up to date.
-                Some(o) => CatalogQuery {
-                    start: 0,
-                    ids: o.iter().take(g.items.len().max(PAGE)).cloned().collect(),
-                    ..g.query.clone()
-                },
-                None => CatalogQuery {
-                    start: 0,
+            Body::Grid(g) => {
+                let query = CatalogQuery {
+                    start: g.window.first,
                     limit: g.items.len().max(PAGE),
                     ..g.query.clone()
-                },
-            }),
+                };
+                match &g.order {
+                    // The same shuffle, brought up to date.
+                    Some(o) => Load::Grid(CatalogQuery {
+                        ids: o.iter().take(query.limit).cloned().collect(),
+                        limit: g.query.limit,
+                        ..query
+                    }),
+                    None if query.start > 0 => Load::GridAt(query),
+                    None => Load::Grid(query),
+                }
+            }
             Body::Series { series, season, .. } => Load::Series {
                 id: series.id.clone(),
                 season: season.clone(),
@@ -956,12 +1056,9 @@ pub fn page(
     trail: &[String],
     j: &mut CatalogView,
 ) -> Option<page::Go> {
-    let caps = v
-        .services
-        .opener
-        .source(source)
-        .and_then(|src| src.as_catalog().map(Catalog::capabilities))
-        .unwrap_or_default();
+    let src = v.services.opener.source(source);
+    let catalog = src.as_deref().and_then(|src| src.as_catalog());
+    let caps = catalog.map(Catalog::capabilities).unwrap_or_default();
     let Some(p) = j.pages.last_mut() else {
         return Some(page::Go::Back);
     };
@@ -1020,15 +1117,18 @@ pub fn page(
     let failed = p.error.is_some();
     // Above what scrolls, so they stay in reach.
     let controls = match &mut p.body {
-        Body::Grid(g) => grid_controls(ui, v, g, caps),
+        Body::Grid(g) => {
+            let letters = catalog.is_some_and(|c| c.has_letters(&g.query));
+            grid_controls(ui, v, g, caps, letters)
+        }
         _ => None,
     };
-    let top = match &mut p.body {
-        Body::Grid(g) => std::mem::take(&mut g.to_top),
-        _ => false,
+    let offset = match &mut p.body {
+        Body::Grid(g) => g.window.take_offset(),
+        _ => None,
     };
     let mut go: Option<Go> = None;
-    page::scroll_from(ui, ("catalog", p.seq), top, |ui| {
+    page::scroll_from(ui, ("catalog", p.seq), offset, |ui| {
         go = match &mut p.body {
             Body::Home {
                 home,
@@ -1330,7 +1430,7 @@ fn play_all_of(body: &Body) -> Option<Go> {
         Body::Search { results, .. } => videos(&mut results.iter().flat_map(|(_, r)| r)),
         Body::Grid(g) => {
             let wanted = g.total.min(PLAY_ALL_LIMIT);
-            if g.items.len() >= wanted {
+            if g.window.first == 0 && g.items.len() >= wanted {
                 videos(&mut g.items.iter().take(wanted))
             } else {
                 Go::PlayFirst(
@@ -1706,13 +1806,15 @@ fn search_results(
     go
 }
 
-/// A listing's search field, filters and sorts, its Filters drawer too. A
-/// playlist and the playlists library keep their order and have none.
+/// A listing's search field, filters and sorts, its Filters drawer too, and
+/// its `letters` when the server can find them. A playlist and the playlists
+/// library keep their order and have none.
 fn grid_controls(
     ui: &mut egui::Ui,
     v: &mut View,
     g: &mut Grid,
     caps: CatalogCapabilities,
+    letters: bool,
 ) -> Option<Go> {
     if g.query.playlist || g.query.types == [CatalogKind::Playlist] {
         let count = if g.query.playlist {
@@ -1720,7 +1822,9 @@ fn grid_controls(
         } else {
             tr!("count-items", count = g.total)
         };
-        ui.horizontal(|ui| page::count_and_view(ui, &count, &mut v.settings.list_view));
+        ui.horizontal(|ui| {
+            page::count_and_view(ui, g.total, &count, None, &mut v.settings.list_view)
+        });
         ui.add_space(8.0);
         return None;
     }
@@ -1750,7 +1854,7 @@ fn grid_controls(
         }
     });
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    let bar = ui.horizontal(|ui| {
         if page::sort_bar(
             ui,
             &[
@@ -1778,10 +1882,13 @@ fn grid_controls(
         };
         page::count_and_view(
             ui,
+            g.total,
             &tr!("count-items", count = g.total),
+            page::letters_for(letters, g.total, &mut v.settings.show_letters),
             &mut v.settings.list_view,
-        );
+        )
     });
+    let letter = bar.inner.then(|| page::letters(ui)).flatten();
     ui.add_space(8.0);
     if let Some(t) = g.typed {
         if t.elapsed() >= SEARCH_DELAY {
@@ -1791,7 +1898,14 @@ fn grid_controls(
             ui.ctx().request_repaint_after(SEARCH_DELAY);
         }
     }
-    let mut go = None;
+    let mut go = letter.map(|letter| {
+        Go::Reload(Load::Letter {
+            query: g.query.clone(),
+            letter,
+            per_row: g.window.per_row(),
+            total: g.total,
+        })
+    });
     if g.filters_open {
         if let Some(query) = g.unasked_facets() {
             go = Some(Go::Facets(query));
@@ -1817,8 +1931,8 @@ fn grid_controls(
 }
 
 /// A listing's cards, loading more as their end shows.
-fn grid(ui: &mut egui::Ui, v: &mut View, g: &Grid, loading: bool, failed: bool) -> Option<Go> {
-    if g.items.is_empty() {
+fn grid(ui: &mut egui::Ui, v: &mut View, g: &mut Grid, loading: bool, failed: bool) -> Option<Go> {
+    if g.items.is_empty() && g.window.first == 0 {
         if g.query.playlist && !loading && !failed {
             page::empty_state(
                 ui,
@@ -1833,6 +1947,7 @@ fn grid(ui: &mut egui::Ui, v: &mut View, g: &Grid, loading: bool, failed: bool) 
     // Room for a card of the first row to lift.
     ui.add_space(8.0);
     let mut go = None;
+    let mut window = std::mem::take(&mut g.window);
     let items = &g.items;
     let portrait = items.iter().filter(|i| i.kind.portrait()).count() * 2 >= items.len();
     let width = if portrait {
@@ -1841,7 +1956,7 @@ fn grid(ui: &mut egui::Ui, v: &mut View, g: &Grid, loading: bool, failed: bool) 
         page::LANDSCAPE.x
     };
     let list = v.settings.list_view;
-    page::tiles(ui, list, items.len(), width, |ui, i| {
+    let before = window.tiles(ui, list, items.len(), width, PAGE, loading, |ui, i| {
         let c = item_card(ui, v, &items[i], portrait, list);
         go = go.take().or_else(|| {
             // A playlist plays on from the video opened.
@@ -1852,7 +1967,20 @@ fn grid(ui: &mut egui::Ui, v: &mut View, g: &Grid, loading: bool, failed: bool) 
             }
         });
     });
-    if g.items.len() < g.total && page::load_more(ui, loading) {
+    g.window = window;
+    // After a failure, Refresh or a letter asks again.
+    if let Some(items) = before.filter(|_| !failed) {
+        let query = CatalogQuery {
+            start: items.start,
+            limit: items.len(),
+            ..g.query.clone()
+        };
+        go = go.or(Some(Go::Reload(if items.end == g.window.first {
+            Load::GridBefore(query)
+        } else {
+            Load::GridAt(query)
+        })));
+    } else if g.end() < g.total && page::load_more(ui, loading) {
         go = Some(Go::Reload(Load::Grid(g.next_page())));
     }
     go
@@ -2624,7 +2752,7 @@ mod tests {
             error: None,
             body: Body::Grid(Box::new(Grid::new("List".into(), query))),
         });
-        let page = |ids: std::ops::Range<usize>, append| {
+        let page = |ids: std::ops::Range<usize>, part| {
             Ok(Loaded::Grid {
                 page: CatalogPage {
                     items: ids
@@ -2633,7 +2761,7 @@ mod tests {
                     // As Emby counts a playlist's songs among its videos.
                     total: 6,
                 },
-                append,
+                part,
                 order: None,
                 by_id: false,
             })
@@ -2642,12 +2770,12 @@ mod tests {
             Some(Body::Grid(g)) => (g.items.len(), g.total),
             _ => panic!("not a grid"),
         };
-        j.loaded(2, page(0..5, false));
+        j.loaded(2, page(0..5, Part::page(0)));
         assert_eq!(total(&j), (5, 6));
-        j.loaded(2, page(0..0, true));
+        j.loaded(2, page(0..0, Part::After));
         assert_eq!(total(&j), (5, 5), "no more to load");
         // A music playlist: nothing at all.
-        j.loaded(2, page(0..0, false));
+        j.loaded(2, page(0..0, Part::page(0)));
         assert_eq!(total(&j), (0, 0));
     }
 
@@ -2673,16 +2801,16 @@ mod tests {
                 .collect(),
             total: 100,
         };
-        let grid = |page: CatalogPage, append: bool| Loaded::Grid {
+        let grid = |page: CatalogPage, part| Loaded::Grid {
             page,
-            append,
+            part,
             order: None,
             by_id: false,
         };
-        j.loaded(2, Ok(grid(page(60), false)));
-        j.loaded(2, Ok(grid(page(40), true)));
+        j.loaded(2, Ok(grid(page(60), Part::page(0))));
+        j.loaded(2, Ok(grid(page(40), Part::After)));
         // An answer for a page that is gone is dropped.
-        j.loaded(9, Ok(grid(page(5), false)));
+        j.loaded(9, Ok(grid(page(5), Part::page(0))));
         let Body::Grid(g) = &j.pages[1].body else {
             panic!()
         };
@@ -2701,6 +2829,76 @@ mod tests {
         assert_eq!(seq, 2);
         let Load::Grid(q) = load else { panic!() };
         assert_eq!((q.start, q.limit), (0, 100));
+    }
+
+    #[test]
+    fn a_letter_opens_the_listing_there_with_the_rest_around_it() {
+        // 200 films, S starting at 130.
+        let page = |q: &CatalogQuery| CatalogPage {
+            items: (q.start..(q.start + q.limit).min(200))
+                .map(|i| item(&i.to_string(), CatalogKind::Movie))
+                .collect(),
+            total: 200,
+        };
+        let start = |letter: char| if letter == 'S' { 130 } else { 200 };
+        let src = Server {
+            extras: None,
+            listing: Some((page, start)),
+        };
+        let mut j = CatalogView::new(1);
+        let query = CatalogQuery {
+            limit: PAGE,
+            ..CatalogQuery::default()
+        };
+        j.open(2, Body::Grid(Box::new(Grid::new("Films".into(), query))));
+        let load = |j: &mut CatalogView, load: Load| {
+            j.loaded(2, Ok(run(&src, &load).unwrap()));
+            let Body::Grid(g) = &j.pages[1].body else {
+                panic!()
+            };
+            (g.window.first, g.items.len(), g.items[0].id.clone())
+        };
+        let query = CatalogQuery {
+            limit: PAGE,
+            ..CatalogQuery::default()
+        };
+        let letter = |letter| Load::Letter {
+            query: query.clone(),
+            letter,
+            per_row: 6,
+            total: 200,
+        };
+        assert_eq!(load(&mut j, letter('S')), (126, 60, "126".into()));
+        // What was watched meanwhile shows without going back to the top.
+        let (_, again) = j.reload().unwrap();
+        assert_eq!(load(&mut j, again), (126, 60, "126".into()));
+        let part = |start, limit| CatalogQuery {
+            start,
+            limit,
+            ..query.clone()
+        };
+        let before = Load::GridBefore(part(66, 60));
+        assert_eq!(load(&mut j, before), (66, 120, "66".into()));
+        let Body::Grid(g) = &j.pages[1].body else {
+            panic!()
+        };
+        assert!(
+            g.items
+                .iter()
+                .map(|i| i.id.parse::<usize>().unwrap())
+                .eq(66..186)
+        );
+        let after = Load::Grid(g.next_page());
+        assert_eq!(load(&mut j, after), (66, 134, "66".into()));
+        // Play all still starts with the listing's first.
+        let Some(Go::PlayFirst(q, 0)) = play_all_of(&j.pages[1].body) else {
+            panic!("not fetched")
+        };
+        assert_eq!(q.start, 0);
+        assert_eq!(load(&mut j, Load::GridAt(part(12, 60))).0, 12);
+        // No film from Z on: the last one.
+        assert_eq!(load(&mut j, letter('Z')), (198, 2, "198".into()));
+        assert_eq!(load(&mut j, Load::Grid(part(0, 60))), (0, 60, "0".into()));
     }
 
     #[test]
@@ -2743,7 +2941,7 @@ mod tests {
         let Body::Grid(g) = &j.pages[1].body else {
             panic!()
         };
-        assert!(!g.filters_open && !g.to_top);
+        assert!(!g.filters_open);
         assert!(g.unasked_facets().is_some(), "asked for again");
         assert!(j.open_again(&base).is_none(), "open already");
         // The server's front page is never closed.
@@ -2784,7 +2982,7 @@ mod tests {
                 items: vec![item(id, CatalogKind::Movie)],
                 total: 1,
             },
-            append: false,
+            part: Part::page(0),
             order: None,
             by_id: false,
         };
@@ -2843,20 +3041,20 @@ mod tests {
         assert_eq!(query.studios, ["New studio"]);
         assert!(query.ids.is_empty());
         let refreshed = view.begin_request(page, 4, &reload).unwrap();
-        let reply = |id: &str, append: bool| Loaded::Grid {
+        let reply = |id: &str, part: Part| Loaded::Grid {
             page: CatalogPage {
                 items: vec![item(id, CatalogKind::Movie)],
                 total: 1,
             },
-            append,
-            order: (!append).then(|| vec![id.into()]),
+            part,
+            order: (part != Part::After).then(|| vec![id.into()]),
             by_id: true,
         };
-        view.loaded(old_page, Ok(reply("old-next", true)));
-        view.loaded(first_filter, Ok(reply("earlier-filter", false)));
+        view.loaded(old_page, Ok(reply("old-next", Part::After)));
+        view.loaded(first_filter, Ok(reply("earlier-filter", Part::page(0))));
         assert!(view.pages[0].loading);
-        view.loaded(refreshed, Ok(reply("new-studio", false)));
-        view.loaded(old_page, Ok(reply("old-next", true)));
+        view.loaded(refreshed, Ok(reply("new-studio", Part::page(0))));
+        view.loaded(old_page, Ok(reply("old-next", Part::After)));
         let Body::Grid(grid) = &view.pages[0].body else {
             panic!()
         };
@@ -2916,7 +3114,7 @@ mod tests {
             1,
             Ok(Loaded::Grid {
                 page: items(&order[..60]),
-                append: false,
+                part: Part::page(0),
                 order: Some(order.clone()),
                 by_id: true,
             }),
@@ -2933,7 +3131,7 @@ mod tests {
             1,
             Ok(Loaded::Grid {
                 page: items(&next.ids),
-                append: true,
+                part: Part::After,
                 order: None,
                 by_id: true,
             }),
@@ -2948,7 +3146,7 @@ mod tests {
             1,
             Ok(Loaded::Grid {
                 page: items(&q.ids),
-                append: false,
+                part: Part::page(0),
                 order: None,
                 by_id: true,
             }),
@@ -3158,8 +3356,12 @@ mod tests {
 
     /// A server whose items are all films named "Film", with `extras`
     /// (failing without).
+    type Listing = (fn(&CatalogQuery) -> CatalogPage, fn(char) -> usize);
+
     struct Server {
         extras: Option<Vec<CatalogItem>>,
+        /// A listing's pages, and where its letters start.
+        listing: Option<Listing>,
     }
 
     impl Catalog for Server {
@@ -3176,8 +3378,11 @@ mod tests {
         ) -> fp_sources::Result<Vec<(&'static str, Vec<CatalogItem>)>> {
             Ok(Vec::new())
         }
-        fn items(&self, _: &CatalogQuery) -> fp_sources::Result<CatalogPage> {
-            Ok(CatalogPage::default())
+        fn items(&self, q: &CatalogQuery) -> fp_sources::Result<CatalogPage> {
+            Ok(self.listing.map(|(page, _)| page(q)).unwrap_or_default())
+        }
+        fn letter_start(&self, _: &CatalogQuery, letter: char) -> fp_sources::Result<usize> {
+            Ok(self.listing.map_or(0, |(_, start)| start(letter)))
         }
         fn shuffled(&self, _: &CatalogQuery) -> fp_sources::Result<Vec<String>> {
             Ok(Vec::new())
@@ -3226,6 +3431,7 @@ mod tests {
                 extra("Teaser", ExtraKind::Trailer),
                 extra("Film - Teaser (Trailer)", ExtraKind::Trailer),
             ]),
+            listing: None,
         };
         let mut j = CatalogView::new(1);
         j.open(
@@ -3250,7 +3456,10 @@ mod tests {
         assert_eq!(card_facts(&extras[0]), tr!("jf-extra-trailer"));
 
         // Only the row is missing when the server can't list them.
-        let failing = Server { extras: None };
+        let failing = Server {
+            extras: None,
+            listing: None,
+        };
         let loaded = run(&failing, &Load::Item { id: "m1".into() });
         assert!(matches!(loaded, Ok(Loaded::Item(i, e)) if i.name == "Film" && e.is_empty()));
     }

@@ -1082,6 +1082,8 @@ sort-last-watched = Last watched
 sort-largest-first = Largest first
 # A tooltip on the button that turns the order round.
 sort-smallest-first = Smallest first
+# A tooltip on the A–Z button over a long list, which shows and hides a line of letters.
+letters-tip = Skip to a letter
 jf-asking = Asking the server…
 filter-genres = Genres
 filter-find-genre = Find a genre
@@ -1490,10 +1492,10 @@ controller-same-as-press = Same as press
 scan-starting = Scanning…
 crash-sent = Crash report sent. Thank you!
 quick-connect-authorized-toast = Quick Connect authorized!
-# Shown with a count: Preparing thumbnails 3/40.
-worker-thumbnails = Preparing thumbnails
-# Shown with a count: Reading videos 3/40.
-worker-reading = Reading videos
+# A message that goes away by itself. The count is always 2 or more.
+toast-thumbnails = Preparing thumbnails for { $count } videos
+# The same, with thumbnails turned off: only their length and format are read.
+toast-reading-videos = Reading { $count } videos
 # The whole page when an older copy of the app is started after a newer one
 # changed the library. The update settings are under it.
 outdated-title = Update FramePlayerX to use your library

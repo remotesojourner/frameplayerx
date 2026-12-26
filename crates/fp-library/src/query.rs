@@ -457,6 +457,19 @@ impl Library {
         let hidden = self.hidden();
         self.with(|c| count_hiding(c, query, &hidden))
     }
+
+    /// Where `letter` starts (see [`fp_core::letters`]) in the results of
+    /// `query`, sorted by title, ignoring `limit` and `offset`.
+    pub fn letter_start(&self, query: &Query, letter: char) -> Result<usize> {
+        let hidden = self.hidden();
+        let titles = self.with(|c| ranked(c, query, &hidden))?;
+        let direction = query.direction.unwrap_or(query.sort.default_direction());
+        Ok(fp_core::letters::start(
+            titles.iter().map(|c| &c.title),
+            letter,
+            direction == SortDirection::Descending,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -477,6 +490,27 @@ mod tests {
             .into_iter()
             .map(|r| r.title)
             .collect()
+    }
+
+    #[test]
+    fn a_letter_starts_where_the_results_reach_it() {
+        let lib = Library::open_in_memory().unwrap();
+        for t in ["Dawn", "bay", "Anchor", "2 Boats", "The Bay", "Dune"] {
+            add(&lib, &format!("/v/{t}.mp4"), t);
+        }
+        let mut q = Query {
+            sort: Sort::Title,
+            limit: Some(1),
+            offset: 4,
+            ..Query::default()
+        };
+        assert_eq!(lib.letter_start(&q, 'D').unwrap(), 3);
+        assert_eq!(lib.letter_start(&q, 'C').unwrap(), 3);
+        q.direction = Some(SortDirection::Descending);
+        assert_eq!(lib.letter_start(&q, 'D').unwrap(), 1);
+        q.direction = None;
+        q.text = "bay".into();
+        assert_eq!(lib.letter_start(&q, 'T').unwrap(), 1);
     }
 
     #[test]
