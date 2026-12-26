@@ -598,6 +598,10 @@ on to go to its top.
 - **Search, sort and filter** are above every list. **Filters** opens a drawer
   on the right, where what you pick applies at once. The button counts the
   filters that are on, and *Clear all* in the drawer takes them off.
+- **Skip to a letter:** a list of more than 60 titles sorted by title (a folder
+  by name) has an **A–Z** button, which shows or hides a line of letters. Press
+  one to go to where it starts, or # for digits and signs. Jellyfin, Emby and
+  Plex list "The Matrix" under M, other lists under T.
 - **Shuffle** puts a list in random order. Press **Shuffle again** for another.
 - **Grid or list:** the ☰ beside a page's count shows its videos as a list with
   whole titles, and the four squares bring the pictures back. You can also

@@ -828,6 +828,8 @@ pub struct LibraryGrid {
     pub format_filter: FormatFilter,
     pub stereo_only: bool,
     pub page_size: usize,
+    /// The part of the results that is loaded, `page_size` long.
+    pub window: page::Window,
     /// Results; `None` when they must be re-queried.
     pub results: Option<Vec<fp_library::MediaRecord>>,
     pub total: usize,
@@ -843,6 +845,7 @@ impl LibraryGrid {
             format_filter: FormatFilter::All,
             stereo_only: false,
             page_size: 48,
+            window: Default::default(),
             results: None,
             total: 0,
         }
@@ -886,6 +889,7 @@ impl LibraryGrid {
                 fp_library::Sort::Relevance
             },
             limit: Some(self.page_size),
+            offset: self.window.first,
             ..self.base.clone()
         }
     }

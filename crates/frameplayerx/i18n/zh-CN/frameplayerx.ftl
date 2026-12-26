@@ -764,6 +764,7 @@ sort-release-date = 发行日期
 sort-last-watched = 最近观看
 sort-largest-first = 最大优先
 sort-smallest-first = 最小优先
+letters-tip = 跳到指定字母
 jf-asking = 正在询问服务器…
 filter-genres = 类型
 filter-find-genre = 查找类型

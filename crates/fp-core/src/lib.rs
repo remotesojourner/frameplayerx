@@ -11,6 +11,7 @@
 //! - [`playback`]: playback status and commands shared with haptics and the
 //!   remote-control API.
 //! - [`language`]: language tags of subtitle and audio tracks.
+//! - [`letters`]: where a letter starts in a list sorted by title.
 //! - [`dirs`]: where FramePlayerX keeps config, data and cache.
 //! - [`sync`]: locking that survives a panicking thread.
 //! - [`unread`]: reading what a newer version saved without losing the rest.
@@ -23,6 +24,7 @@ pub mod fingerprint;
 pub mod format;
 pub mod halves;
 pub mod language;
+pub mod letters;
 pub mod playback;
 pub mod shuffle;
 pub mod source;

@@ -492,3 +492,61 @@ fn display_location_is_the_servers_address_then_the_items() {
     assert_eq!(other.display_location(Some(&item)), None);
     assert!(!s.display_location(Some(&item)).unwrap().contains("secret"));
 }
+
+#[test]
+fn a_letter_starts_after_the_items_plex_counts_before_it() {
+    use crate::catalog::{Catalog, CatalogFilter, CatalogQuery, CatalogSort};
+
+    let server = TestServer::start(|r| {
+        let count = |title: &str, size: u32| json!({"title": title, "size": size});
+        let body = match r.path() {
+            "/identity" => json!({"MediaContainer":{"machineIdentifier":"machine"}}),
+            "/library/sections/4/firstCharacter" => {
+                assert!(r.url.contains("unwatched=1"), "{}", r.url);
+                json!({"MediaContainer":{"Directory":[
+                    count("#", 7), count("A", 26), count("E", 3), count("T", 2), count("Ω", 1),
+                ]}})
+            }
+            _ => json!({"MediaContainer":{}}),
+        };
+        resp(
+            200,
+            serde_json::to_vec(&body).unwrap(),
+            &[("Content-Type", "application/json")],
+        )
+    });
+    let source = PlexSource::new(&PlexConfig {
+        id: "source".into(),
+        name: "Plex".into(),
+        url: server.base.clone(),
+        machine_identifier: "machine".into(),
+        access_token: std::process::id().to_string(),
+        connections: Vec::new(),
+        auth: None,
+        insecure_tls: false,
+        parallel_downloads: false,
+        folders_library: false,
+        max_height: None,
+        local_only: false,
+        allow_relay: false,
+    })
+    .unwrap();
+    let mut query = CatalogQuery {
+        parent: Some("section:4".into()),
+        filter: CatalogFilter::Unplayed,
+        start: 60,
+        ..CatalogQuery::default()
+    };
+    assert!(source.has_letters(&query));
+    for (letter, at) in [('#', 0), ('A', 7), ('C', 33), ('T', 36), ('Z', 38)] {
+        assert_eq!(source.letter_start(&query, letter).unwrap(), at, "{letter}");
+    }
+    query.descending = true;
+    for (letter, at) in [('Z', 1), ('T', 1), ('E', 3), ('#', 32)] {
+        assert_eq!(source.letter_start(&query, letter).unwrap(), at, "{letter}");
+    }
+    query.sort = CatalogSort::Added;
+    assert!(!source.has_letters(&query));
+    // An actor's films are in no one library.
+    assert!(!source.has_letters(&CatalogQuery::default()));
+}

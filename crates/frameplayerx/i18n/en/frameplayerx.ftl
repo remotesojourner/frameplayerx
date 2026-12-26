@@ -1082,6 +1082,8 @@ sort-last-watched = Last watched
 sort-largest-first = Largest first
 # A tooltip on the button that turns the order round.
 sort-smallest-first = Smallest first
+# A tooltip on the A–Z button over a long list, which shows and hides a line of letters.
+letters-tip = Skip to a letter
 jf-asking = Asking the server…
 filter-genres = Genres
 filter-find-genre = Find a genre

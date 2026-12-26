@@ -792,6 +792,7 @@ sort-release-date = Date de sortie
 sort-last-watched = Vu en dernier
 sort-largest-first = Plus gros d’abord
 sort-smallest-first = Plus petits d’abord
+letters-tip = Aller à une lettre
 jf-asking = Interrogation du serveur…
 filter-genres = Genres
 filter-find-genre = Trouver un genre

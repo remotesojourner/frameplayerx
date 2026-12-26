@@ -764,6 +764,7 @@ sort-release-date = 公開日
 sort-last-watched = 最終視聴日
 sort-largest-first = 大きい順
 sort-smallest-first = 小さい順
+letters-tip = 頭文字へ移動
 jf-asking = サーバーに問い合わせ中…
 filter-genres = ジャンル
 filter-find-genre = ジャンルを探す

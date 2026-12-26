@@ -811,6 +811,7 @@ sort-release-date = Data premiery
 sort-last-watched = Ostatnio oglądane
 sort-largest-first = Od największych
 sort-smallest-first = Od najmniejszych
+letters-tip = Przejdź do litery
 jf-asking = Pytanie serwera…
 filter-genres = Gatunki
 filter-find-genre = Znajdź gatunek

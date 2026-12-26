@@ -763,6 +763,7 @@ sort-release-date = 發行日期
 sort-last-watched = 上次觀看
 sort-largest-first = 由大到小
 sort-smallest-first = 由小到大
+letters-tip = 跳到指定字母
 jf-asking = 正在詢問伺服器…
 filter-genres = 類型
 filter-find-genre = 尋找類型
