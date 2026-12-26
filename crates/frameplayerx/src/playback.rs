@@ -49,6 +49,12 @@ pub struct OpenRequest {
     pub picked: fp_library::PickedTracks,
     /// Keep the current pause state while changing quality or server tracks.
     pub paused: bool,
+    /// Another device cast it: nothing of it is kept, and nothing kept of
+    /// the same address is used.
+    pub cast: bool,
+    /// Set once nobody waits for it to open any more. Only for cast videos:
+    /// anything else is tried again another way when it doesn't open.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// How far a track can be moved either way, in milliseconds.
@@ -92,6 +98,14 @@ pub enum Quality {
 }
 
 impl OpenRequest {
+    /// The source its video is opened through, each time.
+    pub(crate) fn opened_through(&self) -> Option<String> {
+        match self.cast {
+            true => Some(crate::services::WEB.into()),
+            false => self.source_id.clone(),
+        }
+    }
+
     /// A persistent resource can only be opened through its embedded owner.
     pub(crate) fn bound_source_id(&self) -> Result<Option<String>, String> {
         if !fp_sources::is_source_location(&self.location) {
@@ -192,6 +206,10 @@ pub struct Playback {
     pub downloaded: bool,
     /// Read over a network, as a transcode always is.
     pub streams: bool,
+    /// Nothing but the player should read it: see [`ByteSource::one_reader`].
+    ///
+    /// [`ByteSource::one_reader`]: fp_core::ByteSource::one_reader
+    pub one_reader: bool,
     /// What the server can transcode the video to, tallest first.
     pub targets: Vec<TranscodeTarget>,
     /// What the server is transcoding it to; `None` for the file as it is.
@@ -481,7 +499,7 @@ fn open_request(
     reports: &Reports,
 ) -> Result<Opened, OpenError> {
     req.source_id = req.bound_source_id()?;
-    let legacy_record = (!fp_sources::is_source_location(&req.location))
+    let legacy_record = (!req.cast && !fp_sources::is_source_location(&req.location))
         .then(|| library.get_by_location(&req.location).ok().flatten())
         .flatten()
         .filter(|record| req.source_id.as_deref() == Some(record.source_id.as_str()));
@@ -551,7 +569,11 @@ fn open_request(
     // again if the video doesn't open, so nothing invisible is left behind).
     // A colliding legacy record is kept during migration rather than losing
     // its user data. Opening that history row must retain its own record ID.
-    let mut record = legacy_record.or_else(|| library.get_by_location(&location).ok().flatten());
+    let mut record = legacy_record.or_else(|| {
+        (!req.cast)
+            .then(|| library.get_by_location(&location).ok().flatten())
+            .flatten()
+    });
     let mut created = None;
     if let (Some(e), Some(sid)) = (&entry, &req.source_id) {
         match &record {
@@ -882,6 +904,7 @@ fn open_request(
     let mut notice = None;
     // Read over a network: downloads wait while it plays.
     let mut streams = true;
+    let mut one_reader = false;
     let (player, pick, transcoding) = match asked {
         Some(t) => {
             let (p, pick) = transcoded(&t).map_err(failed)?;
@@ -904,13 +927,17 @@ fn open_request(
                 },
                 _ => match &download {
                     Some((_, d)) => opener.open_video(None, &d.video_location()),
-                    None => opener.open_video(req.source_id.as_deref(), &location),
+                    None => opener.open_video(req.opened_through().as_deref(), &location),
                 }
                 .map(Ok),
             }
             .map_err(failed)?;
             streams = src.as_ref().map_or(true, |s| s.remote());
-            let config = player_config(settings, start_at, record.as_ref());
+            one_reader = src.as_ref().is_ok_and(|s| s.one_reader());
+            let config = PlayerConfig {
+                quit: req.cast.then(|| req.stop.clone()),
+                ..player_config(settings, start_at, record.as_ref())
+            };
             let mut instead = |t: TranscodeTarget| {
                 transcoded(&t).map(|(p, pick)| {
                     notice = Some(Notice::new(
@@ -928,7 +955,14 @@ fn open_request(
                         instead(t).map_err(failed)?
                     }
                     (Err(e), _) => {
-                        let e = format!("{label}: {}", crate::ui::errors::media(&e));
+                        let e = crate::ui::errors::media(&e);
+                        // This is logged, and reports know only the
+                        // library's names to hide.
+                        let e = if req.cast {
+                            e.to_string()
+                        } else {
+                            format!("{label}: {e}")
+                        };
                         return Err(failed(e.into()));
                     }
                 },
@@ -945,7 +979,7 @@ fn open_request(
     let other_video = info.video != own_video.get();
     let st = player.stats();
     if settings.hardware_decoding {
-        warn_if_software(&label, &info, &st);
+        warn_if_software(if req.cast { "cast" } else { &label }, &info, &st);
         if notice.is_none()
             && !st.hardware
             && st.hardware_holders.browser_blocks
@@ -1025,6 +1059,8 @@ fn open_request(
         .as_ref()
         .map(|r| r.title.clone())
         .filter(|t| !t.is_empty())
+        // What the app that casts calls it, rather than what's in the file.
+        .or_else(|| entry.as_ref().filter(|_| req.cast).map(|e| e.name.clone()))
         .or_else(|| info.title.clone())
         .or_else(|| entry.as_ref().map(|e| e.name.clone()))
         .unwrap_or_else(|| title_from_name(&name));
@@ -1061,15 +1097,21 @@ fn open_request(
         ),
         (None, _) => (None, None),
     };
-    let backdrop = BackdropSearch::new(
-        req.source_id.clone(),
+    // A stream only sent as it plays can't be read a second time; a transcode's
+    // file can.
+    let reread = transcoding.is_some() || (player.can_seek() && !one_reader);
+    let mut backdrop = BackdropSearch::new(
+        req.opened_through(),
         location.clone(),
         info.video.filter(|_| other_video),
     );
+    if !reread {
+        backdrop.state = Backdrop::NotFound;
+    }
     let film = detected.format.projection == format::Projection::Flat;
     let untold = detected.evidence > Evidence::Picture || (film && info.hints.may_be_vr180(&name));
-    let format_search = (untold && info.video.is_some() && !other_video)
-        .then(|| SecondReader::new(req.source_id.clone(), location.clone(), None));
+    let format_search = (untold && info.video.is_some() && !other_video && reread)
+        .then(|| SecondReader::new(req.opened_through(), location.clone(), None));
     let playback = Playback {
         player,
         request: OpenRequest {
@@ -1121,6 +1163,7 @@ fn open_request(
         reports: reports.clone(),
         downloaded: download.is_some(),
         streams,
+        one_reader,
         targets,
         transcoding,
         source_tracks,
@@ -2875,6 +2918,49 @@ mod tests {
         playback.close(&library);
         assert!(library.history(10).unwrap().is_empty());
         assert!(!library.has_history().unwrap());
+    }
+
+    #[test]
+    fn a_cast_video_keeps_nothing_and_uses_nothing_kept() {
+        let library = Library::open_in_memory().unwrap();
+        let clip = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fp-media/tests/data/h264_long_gop.mp4"
+        );
+        let settings = Settings {
+            hardware_decoding: false,
+            haptics_enabled: false,
+            ..Default::default()
+        };
+        let (opener, reports) = (Opener::new(), Reports::start());
+        // The same address, watched before from the library.
+        let id = library
+            .upsert(&fp_library::MediaUpsert::new(clip, "local"))
+            .unwrap()
+            .id;
+        let session = library.start_playback(id).unwrap();
+        library.update_playback(session, 7.0, false).unwrap();
+        let before = library.get(id).unwrap().unwrap();
+        assert_eq!(before.resume_position, 7.0);
+
+        let request = OpenRequest {
+            location: clip.into(),
+            entry: Some(Entry::new("Coral Reef", clip, EntryKind::Video)),
+            paused: true,
+            cast: true,
+            ..Default::default()
+        };
+        let mut playback = open(request, &opener, &library, &settings, &reports)
+            .unwrap()
+            .playback;
+        assert_eq!(playback.record_id, None);
+        assert_eq!(playback.title, "Coral Reef");
+        assert!(playback.player.position() < 1.0, "from the start");
+        playback.player.seek(3.0, false);
+        playback.save_progress(&library, true);
+        playback.close(&library);
+        assert_eq!(library.history(10).unwrap().len(), 1);
+        assert_eq!(library.get(id).unwrap().unwrap(), before);
     }
 
     #[test]

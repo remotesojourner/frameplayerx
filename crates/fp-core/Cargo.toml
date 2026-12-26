@@ -11,5 +11,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true

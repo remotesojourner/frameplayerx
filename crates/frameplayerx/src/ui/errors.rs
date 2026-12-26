@@ -14,6 +14,14 @@ pub fn source(e: &fp_sources::Error) -> String {
             )
         }
         E::Http { url, message } => tr!("error-http", url = url.as_str(), error = message.as_str()),
+        E::Unreachable(server) => tr!("error-unreachable", server = server.as_str()),
+        E::Silent { server, seconds } => {
+            tr!(
+                "error-silent",
+                server = server.as_str(),
+                seconds = seconds.to_string()
+            )
+        }
         E::Auth(server) => tr!("error-auth", server = server.as_str()),
         E::SignInRefused(server) => tr!("error-sign-in-refused", server = server.as_str()),
         E::SignedOut(server) => tr!("error-signed-out", server = server.as_str()),
@@ -31,6 +39,7 @@ pub fn source(e: &fp_sources::Error) -> String {
                 error = message.as_str()
             )
         }
+        E::Protected => tr!("error-protected").to_string(),
         E::Unsupported(what) => tr!("error-unsupported", what = what.as_str()),
         E::Smb(message) => tr!("error-smb", error = message.as_str()),
         E::SmbUnavailable(message) => tr!("error-smb-unavailable", error = message.as_str()),

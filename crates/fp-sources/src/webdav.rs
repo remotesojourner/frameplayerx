@@ -15,9 +15,9 @@ use crate::timeutil::{parse_http_date, parse_iso8601};
 use crate::urlutil::{
     is_http_url, parent_url, percent_decode, redact, resolve, webdav_to_http, with_trailing_slash,
 };
-use crate::xml;
 use crate::{Source, dir_entry, file_entry, sort_entries};
 use fp_core::source::{ByteSource, Entry};
+use fp_core::xml;
 use std::sync::Arc;
 use std::time::Instant;
 

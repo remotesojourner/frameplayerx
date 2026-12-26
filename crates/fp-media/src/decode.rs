@@ -804,6 +804,24 @@ impl Decoder {
         }
     }
 
+    /// Starts a sound decoder over, for a part of a stream encoded in another
+    /// way: FFmpeg's AAC decoder keeps to the sample rate it met first.
+    pub(crate) fn renew(&mut self) -> Result<()> {
+        // SAFETY: the parameters are ours, filled from an open decoder and
+        // freed once.
+        let mut opened = unsafe {
+            let mut par = ff::avcodec_parameters_alloc();
+            let filled = ff::avcodec_parameters_from_context(par, self.ctx);
+            let opened = check(filled, "read a decoder's setup")
+                .and_then(|_| Self::open_with(par, self.time_base, HwDecode::Off, false));
+            ff::avcodec_parameters_free(&mut par);
+            opened?
+        };
+        opened.origin = self.origin;
+        *self = opened;
+        Ok(())
+    }
+
     pub(crate) fn open_with(
         par: *const ff::AVCodecParameters,
         time_base: ff::AVRational,

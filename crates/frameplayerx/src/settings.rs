@@ -280,6 +280,8 @@ pub struct Settings {
     /// Thumbstick seek step in seconds.
     pub seek_step: f64,
     pub remote: RemoteConfig,
+    /// Devices that may cast to the headset.
+    pub cast_devices: Vec<String>,
     /// Haptic devices and scripts. Off, the app shows nothing about them,
     /// loads no scripts and runs no haptics engine.
     pub haptics_enabled: bool,
@@ -523,6 +525,7 @@ impl Default for Settings {
             hands_free_hold_secs: DEFAULT_HANDS_FREE_HOLD_SECS,
             seek_step: 10.0,
             remote: RemoteConfig::default(),
+            cast_devices: Vec::new(),
             haptics_enabled: false,
             haptics: HapticsSettings::default(),
             haptic_devices: Vec::new(),

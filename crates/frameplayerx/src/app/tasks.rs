@@ -1005,6 +1005,7 @@ impl App {
             // Its source was locked while it opened.
             Ok(o) if self.locked_source_of(&o.playback.request).is_some() => {
                 o.playback.close(&self.services.library);
+                self.cast_opened(false);
             }
             Ok(mut o) => {
                 if retried && o.playback.player.stats().hardware {
@@ -1048,6 +1049,7 @@ impl App {
                 if self.headset_off {
                     self.pause_unwatched();
                 }
+                self.cast_opened(true);
                 self.last_activity = Instant::now();
                 self.sub_key.clear();
                 self.ui.invalidate();
@@ -1056,6 +1058,7 @@ impl App {
             }
             Err(e) => {
                 log::warn!("open failed: {e}");
+                self.cast_opened(false);
                 self.ui.open_error = Some(e);
             }
         }
@@ -1467,10 +1470,12 @@ impl App {
         if let Some(e) = req.entry.as_mut() {
             e.location = fp_core::volume::stable(&e.location).into_owned();
         }
+        self.cast_opens(&mut req);
         if let Some(source) = self.locked_source_of(&req) {
             let name = self.source_name(&source);
             self.ui.toast(tr!("source-is-locked", name = name));
             self.ask_pin(&source);
+            self.cast_opened(false);
             return;
         }
         self.close_subtitle_search();
@@ -1515,8 +1520,18 @@ impl App {
             return;
         }
         let title = self.ui.opening.take().unwrap_or_default();
-        log::warn!("gave up opening {title} after {} s", OPEN_TIMEOUT.as_secs());
+        log::warn!(
+            "gave up opening {} after {} s",
+            if self.cast.opening {
+                "a cast video"
+            } else {
+                &title
+            },
+            OPEN_TIMEOUT.as_secs()
+        );
         self.open_seq += 1;
+        self.cast.stop_opening();
+        self.cast_opened(false);
         let seconds = OPEN_TIMEOUT.as_secs();
         self.ui.open_error = Some(tr!(
             "open-timeout",

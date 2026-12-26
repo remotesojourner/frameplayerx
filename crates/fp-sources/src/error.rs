@@ -25,6 +25,13 @@ pub enum Error {
         url: String,
         message: String,
     },
+    /// No connection to the server could be made: it is off, at another
+    /// address, or behind a firewall.
+    #[error("no connection to {0}")]
+    Unreachable(String),
+    /// The server was reached, but sent none of the video.
+    #[error("{server} sent nothing in {seconds} s")]
+    Silent { server: String, seconds: u64 },
     /// The server rejected the credentials (HTTP 401/403, SMB logon failure).
     #[error("authentication failed for {0}")]
     Auth(String),
@@ -55,6 +62,9 @@ pub enum Error {
         what: String,
         message: String,
     },
+    /// A stream whose pieces only its own apps can decrypt (DRM).
+    #[error("the video is copy-protected")]
+    Protected,
     /// The operation is not possible with this source or server.
     #[error("not supported: {0}")]
     Unsupported(String),
@@ -112,6 +122,12 @@ impl Error {
 impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Error::parse("JSON", e)
+    }
+}
+
+impl From<fp_core::xml::XmlError> for Error {
+    fn from(e: fp_core::xml::XmlError) -> Self {
+        Error::parse("XML", e)
     }
 }
 

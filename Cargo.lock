@@ -1186,6 +1186,7 @@ dependencies = [
 name = "fp-core"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
  "serde",
  "serde_json",
 ]
@@ -1249,6 +1250,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror 2.0.21",
  "tiny_http",
 ]
@@ -1277,14 +1279,15 @@ dependencies = [
 name = "fp-sources"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "base64",
+ "cbc",
  "fp-core",
  "libc",
  "log",
  "nfs3_client",
  "nfs3_server",
  "percent-encoding",
- "quick-xml",
  "ring",
  "russh",
  "russh-sftp",

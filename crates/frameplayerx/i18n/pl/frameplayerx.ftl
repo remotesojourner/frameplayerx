@@ -203,9 +203,26 @@ settings-vibration-desc = Dla urządzeń, które tylko wibrują.
 settings-remotes = Piloty
 settings-web-remote = Pilot w telefonie i przeglądarce
 settings-web-remote-desc = Steruj odtwarzaniem, szukaj filmów i pisz z telefonu.
+settings-cast = Przesyłanie na te gogle
+settings-cast-desc = Odtwarzaj filmy z aplikacji na telefonie i komputerze, które przesyłają do urządzeń DLNA.
 settings-deovr-remote = API pilota DeoVR
 settings-deovr-remote-desc = Port 23554, dla aplikacji zgodnych z DeoVR.
-settings-remotes-local = Oba odpowiadają tylko urządzeniom w twojej sieci lokalnej.
+settings-remotes-local = Odpowiadają tylko urządzeniom w twojej sieci lokalnej.
+settings-cast-heading = Przesyłanie
+settings-cast-find = Pozwól aplikacjom znaleźć te gogle
+settings-cast-find-desc = Gogle będą wykrywalne przez 2 minuty. Aplikacje, które już je znalazły, zwykle tego nie potrzebują.
+settings-cast-discover = Włącz wykrywanie
+settings-cast-discoverable = Wykrywalne jeszcze przez { $time }. Poszukaj FramePlayerX w swojej aplikacji.
+settings-cast-discover-stop = Zatrzymaj
+settings-cast-devices = { $count ->
+    [0] Brak dozwolonych urządzeń
+    [one] { $count } dozwolone urządzenie
+    [few] { $count } dozwolone urządzenia
+    [many] { $count } dozwolonych urządzeń
+   *[other] { $count } dozwolonego urządzenia
+}
+settings-cast-devices-desc = Na liście urządzeń w aplikacji wybierz FramePlayerX. Gogle pytają o każde nowe urządzenie.
+settings-cast-forget = Zapomnij wszystkie
 settings-pair = Sparuj telefon
 settings-pair-new-code = Nowy kod parowania
 settings-pair-open = Na telefonie otwórz
@@ -370,6 +387,7 @@ player-rewind = Przewiń do tyłu
 player-play = Odtwórz
 player-pause = Wstrzymaj
 player-forward = Przewiń do przodu
+player-no-skipping = Tego strumienia nie można przewijać
 player-no-other-videos = Brak innych filmów na tej liście
 player-first-video = Pierwszy film na tej liście
 player-last-video = Ostatni film na tej liście
@@ -1258,6 +1276,11 @@ error-too-large = większy niż { $mb } MB
 sources-this-device = To urządzenie
 remote-error-deovr = API pilota DeoVR: { $error }
 remote-error-web = pilot w przeglądarce: { $error }
+remote-error-cast = przesyłanie: { $error }
+cast-ask = Nowe urządzenie ({ $address }) chce odtworzyć
+cast-ask-allow = Zezwól
+cast-ask-refuse = Nie zezwalaj
+cast-waiting = Oczekiwanie, aż aplikacja wyśle { $title }
 format-short-fisheye = Rybie oko { $fov }°
 error-save-settings = Nie udało się zapisać ustawień: { $error }
 error-open-page = Nie udało się otworzyć strony: { $error }
@@ -1271,6 +1294,8 @@ about-controllers = Kontrolery
 error-io = Błąd wejścia/wyjścia: { $error }
 error-http-status = HTTP { $status } z { $url }
 error-http = żądanie do { $url } nie powiodło się: { $error }
+error-unreachable = brak odpowiedzi od { $server }. Urządzenie może być wyłączone lub w innej sieci albo blokuje je zapora sieciowa.
+error-silent = połączono z { $server }, ale w ciągu { $seconds } s nie przyszło żadne wideo. Może zadziała inny film albo inna aplikacja.
 error-auth = uwierzytelnianie w { $server } nie powiodło się
 error-sign-in-refused = { $server } odrzucił logowanie. FramePlayerX nie spróbuje ponownie sam, bo mogłoby to zablokować konto: popraw dane w Źródłach lub otwórz źródło, aby spróbować jeszcze raz.
 error-signed-out = { $server } wylogował te gogle: edytuj źródło w Źródłach i zaloguj się ponownie
@@ -1278,6 +1303,7 @@ error-not-found = nie znaleziono: { $what }
 error-not-inserted = karta microSD lub dysk USB z tym plikiem nie są podłączone
 error-invalid-location = nieprawidłowa lokalizacja { $location }: { $reason }
 error-parse = nie można przetworzyć { $what }: { $error }
+error-protected = film jest zabezpieczony przed kopiowaniem i działa tylko we własnej aplikacji lub na swojej stronie
 error-unsupported = nieobsługiwane: { $what }
 error-smb = Błąd SMB: { $error }
 error-smb-unavailable = SMB niedostępne: { $error }

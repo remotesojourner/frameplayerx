@@ -28,6 +28,8 @@ mod follow;
 mod gamepad;
 mod gaze;
 mod hands_free;
+#[cfg(test)]
+mod hls_tests;
 mod image_cache;
 mod ime;
 mod jobs;

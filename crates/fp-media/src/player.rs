@@ -95,6 +95,9 @@ pub struct PlayerConfig {
     /// How to mix the sound; it can be changed while playing with
     /// [`Player::set_sound`].
     pub sound: Sound,
+    /// Stops the video, or its opening, once set. The player sets it too when
+    /// it closes, so it is for one video.
+    pub quit: Option<Arc<AtomicBool>>,
     /// Test hook: run the Annex B bitstream filter even on non-V4L2 software
     /// decoders so tests exercise damaged-stretch skipping without `/dev/video*`.
     #[cfg(test)]
@@ -117,6 +120,7 @@ impl Default for PlayerConfig {
             frame_sequential: None,
             deinterlace: None,
             sound: Sound::default(),
+            quit: None,
             #[cfg(test)]
             check_annexb: false,
         }
@@ -454,7 +458,7 @@ impl Player {
         let started = Instant::now();
         let config = config.for_source(&*src);
         let net = src.net();
-        let quit = Arc::new(AtomicBool::new(false));
+        let quit = config.quit.clone().unwrap_or_default();
         let mut input = Input::open(src, name, quit.clone())?;
         input.set_frame_sequential(config.frame_sequential);
         input.set_deinterlace(config.deinterlace);
@@ -553,7 +557,10 @@ impl Player {
                 .map(|v| v.fps)
                 .filter(|f| *f > 0.0)
                 .unwrap_or(30.0),
-            seekable: config.timeline.as_ref().is_none_or(|t| t.restart.is_some()),
+            seekable: match &config.timeline {
+                Some(t) => t.restart.is_some(),
+                None => input.seekable(),
+            },
         });
 
         let video_dec = video_dec.map(|mut d| {
@@ -1292,7 +1299,15 @@ fn demux_thread(
                 c.subtitle_stream,
             )
         };
+        let playing = [video_index, audio_stream, sub_stream];
+        let read_playing = |input: &mut Input, reading: &mut Option<_>| {
+            if reading.replace(playing) != Some(playing) {
+                input.read_only(&playing.into_iter().flatten().collect::<Vec<_>>());
+            }
+        };
         if let Some(req) = seek {
+            // A skip in a stream in pieces fetches the tracks to read.
+            read_playing(&mut input, &mut reading);
             let serial = sh.serial.fetch_add(1, Ordering::AcqRel) + 1;
             sh.vpkts.clear();
             sh.apkts.clear();
@@ -1456,10 +1471,7 @@ fn demux_thread(
             let _ = sh.ctl_cv.wait_timeout(c, Duration::from_millis(10));
             continue;
         }
-        let playing = [video_index, audio_stream, sub_stream];
-        if reading.replace(playing) != Some(playing) {
-            input.read_only(&playing.into_iter().flatten().collect::<Vec<_>>());
-        }
+        read_playing(&mut input, &mut reading);
         match input.read(pkt.as_ptr()) {
             Ok(true) => {
                 read_errors = 0;
@@ -1608,9 +1620,18 @@ fn read_again_at(sh: &Shared, t: f64, seek: bool) {
         sh.buffering.store(true, Ordering::Release);
         sh.skipping_damaged.store(false, Ordering::Release);
     }
-    sh.clock.pause();
-    sh.clock.set(t);
+    hold_clock_at(sh, t);
     sh.read_to.store(t.to_bits(), Ordering::Relaxed);
+}
+
+/// Holds the clock at `t`, unless a newer seek waits: the clock is at that
+/// one's target already, and would go back.
+fn hold_clock_at(sh: &Shared, t: f64) {
+    let c = sh.ctl();
+    if c.seek.is_none() {
+        sh.clock.pause();
+        sh.clock.set(t);
+    }
 }
 
 fn jump_aborted(sh: &Shared) -> bool {
@@ -1923,8 +1944,7 @@ fn jump_damaged(
         sh.frames().clear();
         *lock(&sh.seek_floor) = None;
         sh.buffering.store(true, Ordering::Release);
-        sh.clock.pause();
-        sh.clock.set(t_good);
+        hold_clock_at(sh, t_good);
         let new_serial = sh.serial.fetch_add(1, Ordering::AcqRel) + 1;
         sh.vpkts.push_many(new_serial, remaining);
         let kept_audio = audio.into_iter().filter(|item| match item {
@@ -2338,6 +2358,11 @@ fn audio_thread(
             sh.audio_done.store(true, Ordering::Release);
             continue;
         };
+        if crate::input::begins_anew(&pkt)
+            && let Err(e) = dec.renew()
+        {
+            log::warn!("starting the sound decoder again: {e}");
+        }
         if let Err(e) = dec.send(pkt.as_ptr()) {
             log::debug!("audio decode: {e}");
             continue;
@@ -2700,6 +2725,36 @@ mod tests {
         let at = p.position();
         src.stuck.store(false, Ordering::Release);
         assert_eq!(at, 1.2);
+    }
+
+    #[test]
+    fn a_seek_during_another_never_goes_back_to_the_first() {
+        let src = Arc::new(Stuck {
+            src: crate::ts_fixture::h264_aac_ts(0.0),
+            stuck: AtomicBool::new(false),
+        });
+        let config = PlayerConfig {
+            start_paused: true,
+            ..cfg()
+        };
+        let p = Player::open(src.clone(), "stream.ts", config, |_| Tracks::default()).unwrap();
+        run(&p, 2.0, |_, f| f.is_some());
+        src.stuck.store(true, Ordering::Release);
+        p.seek(0.0, false);
+        // Time for its thread to be at the first seek, waiting to read.
+        std::thread::sleep(Duration::from_millis(50));
+        p.seek(1.2, true);
+        src.stuck.store(false, Ordering::Release);
+        let mut furthest_back = f64::MAX;
+        run(&p, 3.0, |p, _| {
+            let until = Instant::now() + Duration::from_millis(10);
+            while Instant::now() < until {
+                furthest_back = furthest_back.min(p.position());
+            }
+            p.state() != PlayerState::Buffering
+        });
+        assert_eq!(p.state(), PlayerState::Paused);
+        assert!(furthest_back > 1.1, "went back to {furthest_back}");
     }
 
     #[test]

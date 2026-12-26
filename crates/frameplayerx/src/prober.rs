@@ -3,7 +3,7 @@
 use crate::services::Opener;
 use fp_core::format::{DetectedFormat, Evidence};
 use fp_core::halves::{self, Halves};
-use fp_core::source::{ByteSource, NetCounters};
+use fp_core::source::{ByteSource, NetCounters, Pieces};
 use fp_core::{Projection, StereoLayout, VideoFormat};
 use fp_library::{MediaProber, MediaRecord, ProbeInfo, RgbaImage, ThumbnailCrop};
 use fp_media::thumb::{Crop, Grabber};
@@ -62,6 +62,9 @@ impl ByteSource for Noting {
     }
     fn net(&self) -> Option<Arc<NetCounters>> {
         self.file.net()
+    }
+    fn pieces(&self) -> Option<&dyn Pieces> {
+        self.file.pieces()
     }
 }
 

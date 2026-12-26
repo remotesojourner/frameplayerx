@@ -30,6 +30,7 @@ pub fn browser(ctx: &egui::Context, v: &mut View) {
         .show_separator_line(false)
         .show(ctx, |ui| nav(ui, v));
     status_toast(ctx, v);
+    super::player::cast_ask(ctx, v, Align2::CENTER_BOTTOM, Vec2::new(0.0, -60.0));
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
@@ -332,14 +333,14 @@ fn status_toast(ctx: &egui::Context, v: &mut View) {
         if let Some(o) = opening {
             ui.spinner();
             let title = widgets::display_title(&o);
-            ui.label(tr!("library-opening", title = title));
+            widgets::toast_text(ui, &v.state.opening_text(&title));
         } else if let Some(e) = err {
             ui.label(
                 RichText::new(icons::WARNING_CIRCLE)
                     .font(theme::icon(22.0))
                     .color(theme::ERROR),
             );
-            ui.label(tr!("library-could-not-open", error = e.as_str()));
+            widgets::toast_text(ui, &tr!("library-could-not-open", error = e.as_str()));
             if widgets::button_sized(ui, None, tr!("library-dismiss"), Kind::Ghost, 36.0).clicked()
             {
                 v.state.open_error = None;

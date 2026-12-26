@@ -62,10 +62,14 @@ impl App {
         if let Some(playback) = self.playback.as_mut() {
             // Without the server's previews, the file's own keyframes; a
             // transcode can't be read for them.
-            if hover.is_some() && playback.trickplay.is_none() && playback.transcoding.is_none() {
+            if hover.is_some()
+                && playback.trickplay.is_none()
+                && playback.transcoding.is_none()
+                && !playback.one_reader
+            {
                 playback.trickplay = Some(crate::trickplay::Preview::live(
                     self.services.opener.clone(),
-                    playback.request.source_id.clone(),
+                    playback.request.opened_through(),
                     playback.request.location.clone(),
                     playback.player.info().video,
                 ));

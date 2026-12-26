@@ -421,19 +421,99 @@ pub fn wake_panel(ctx: &egui::Context, v: &mut View) {
     });
 }
 
+/// A device that wants to cast for the first time.
+#[derive(Clone, Debug)]
+pub struct CastAsk {
+    pub media: fp_remote::CastMedia,
+    /// What it wants to play.
+    pub title: String,
+    /// Its address on the network.
+    pub address: String,
+    pub since: std::time::Instant,
+}
+
+/// Asks whether a new device may cast: on the library panel, or over the
+/// video that plays. Returns what it drew.
+pub fn cast_ask(
+    ctx: &egui::Context,
+    v: &mut View,
+    corner: egui::Align2,
+    offset: Vec2,
+) -> Option<egui::Rect> {
+    use fp_remote::CastAnswer;
+    let ask = v.state.cast_ask.as_ref()?;
+    let area = egui::Area::new(egui::Id::new("cast-ask"))
+        .order(egui::Order::Foreground)
+        .anchor(corner, offset)
+        .show(ctx, |ui| {
+            card(ui, |ui| {
+                ui.set_width(CAST_ASK_WIDTH);
+                ui.label(
+                    RichText::new(tr!("cast-ask", address = ask.address.as_str()))
+                        .font(theme::font(Weight::Medium, 16.0))
+                        .color(theme::TEXT_2),
+                );
+                widgets::title_line(
+                    ui,
+                    &widgets::display_title(&ask.title),
+                    theme::font(Weight::SemiBold, 22.0),
+                    theme::TEXT,
+                    CAST_ASK_WIDTH,
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let allow = widgets::button(
+                        ui,
+                        Some(icons::CHECK),
+                        tr!("cast-ask-allow"),
+                        Kind::Primary,
+                    );
+                    if allow.clicked() {
+                        v.actions.push(Action::AnswerCast(CastAnswer::Allow));
+                    }
+                    let refuse = widgets::button(ui, None, tr!("cast-ask-refuse"), Kind::Secondary);
+                    if refuse.clicked() {
+                        v.actions.push(Action::AnswerCast(CastAnswer::Refuse));
+                    }
+                });
+            });
+        });
+    Some(area.response.rect)
+}
+
+/// The width of its words and buttons, in points.
+const CAST_ASK_WIDTH: f32 = 420.0;
+
+/// A card over a video or the library.
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::SURFACE_3)
+        .corner_radius(20)
+        .inner_margin(egui::Margin::same(18))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        })
+        .show(ui, add);
+}
+
 /// Skip intro, Skip recap or Skip credits, or the Up next card in the last
-/// credits, at the panel's bottom right. Returns what it drew, which alone
-/// takes the rays.
+/// credits, at the panel's bottom right; a device that asks to cast goes
+/// first. Returns what it drew, which alone takes the rays.
 pub fn skip_panel(ctx: &egui::Context, v: &mut View) -> Option<egui::Rect> {
     use crate::skips::Offer;
     use fp_core::source::SegmentKind;
-    let (offer, next) = v.state.skip.clone()?;
     let room = widgets::SHADOW_ROOM;
+    let corner = Vec2::new(-f32::from(room.right), -f32::from(room.bottom));
+    if v.state.cast_ask.is_some() {
+        return cast_ask(ctx, v, egui::Align2::RIGHT_BOTTOM, corner);
+    }
+    let (offer, next) = v.state.skip.clone()?;
     let area = egui::Area::new(egui::Id::new("skip"))
-        .anchor(
-            egui::Align2::RIGHT_BOTTOM,
-            Vec2::new(-f32::from(room.right), -f32::from(room.bottom)),
-        )
+        .anchor(egui::Align2::RIGHT_BOTTOM, corner)
         .show(ctx, |ui| match offer {
             Offer::Skip { kind, to } => {
                 let label = match kind {
@@ -453,71 +533,57 @@ pub fn skip_panel(ctx: &egui::Context, v: &mut View) -> Option<egui::Rect> {
                 }
             }
             Offer::UpNext { left } => {
-                egui::Frame::new()
-                    .fill(theme::SURFACE_3)
-                    .corner_radius(20)
-                    .inner_margin(egui::Margin::same(18))
-                    .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(150),
-                    })
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 16.0;
-                            let (pic, _) = ui.allocate_exact_size(UP_NEXT_PICTURE, Sense::hover());
-                            let picture = next.as_ref().and_then(|n| n.picture.as_deref());
-                            super::page::picture(ui, v.thumbs, picture, pic, 12, icons::FILM_STRIP);
-                            ui.vertical(|ui| {
-                                ui.set_width(UP_NEXT_WIDTH);
-                                let heading = match left {
-                                    Some(s) => format!(
-                                        "{} · {}",
-                                        tr!("player-up-next"),
-                                        tr!("player-up-next-in", seconds = (s as i64))
-                                    ),
-                                    None => tr!("player-up-next").to_string(),
-                                };
-                                ui.label(
-                                    RichText::new(heading)
-                                        .font(theme::font(Weight::Medium, 16.0))
-                                        .color(theme::TEXT_2),
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        let (pic, _) = ui.allocate_exact_size(UP_NEXT_PICTURE, Sense::hover());
+                        let picture = next.as_ref().and_then(|n| n.picture.as_deref());
+                        super::page::picture(ui, v.thumbs, picture, pic, 12, icons::FILM_STRIP);
+                        ui.vertical(|ui| {
+                            ui.set_width(UP_NEXT_WIDTH);
+                            let heading = match left {
+                                Some(s) => format!(
+                                    "{} · {}",
+                                    tr!("player-up-next"),
+                                    tr!("player-up-next-in", seconds = (s as i64))
+                                ),
+                                None => tr!("player-up-next").to_string(),
+                            };
+                            ui.label(
+                                RichText::new(heading)
+                                    .font(theme::font(Weight::Medium, 16.0))
+                                    .color(theme::TEXT_2),
+                            );
+                            if let Some(n) = &next {
+                                widgets::title_line(
+                                    ui,
+                                    &n.title,
+                                    theme::font(Weight::SemiBold, 22.0),
+                                    theme::TEXT,
+                                    UP_NEXT_WIDTH,
                                 );
-                                if let Some(n) = &next {
-                                    widgets::title_line(
-                                        ui,
-                                        &n.title,
-                                        theme::font(Weight::SemiBold, 22.0),
-                                        theme::TEXT,
-                                        UP_NEXT_WIDTH,
-                                    );
+                            }
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let play = widgets::button(
+                                    ui,
+                                    Some(icons::PLAY),
+                                    tr!("player-play-now"),
+                                    Kind::Primary,
+                                );
+                                if play.clicked() {
+                                    v.actions.push(Action::PlayUpNext);
                                 }
-                                ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                    let play = widgets::button(
-                                        ui,
-                                        Some(icons::PLAY),
-                                        tr!("player-play-now"),
-                                        Kind::Primary,
-                                    );
-                                    if play.clicked() {
-                                        v.actions.push(Action::PlayUpNext);
-                                    }
-                                    let hide = widgets::button(
-                                        ui,
-                                        None,
-                                        tr!("player-hide"),
-                                        Kind::Secondary,
-                                    );
-                                    if hide.clicked() {
-                                        v.actions.push(Action::HideSkip);
-                                    }
-                                });
+                                let hide =
+                                    widgets::button(ui, None, tr!("player-hide"), Kind::Secondary);
+                                if hide.clicked() {
+                                    v.actions.push(Action::HideSkip);
+                                }
                             });
-                        })
+                        });
                     });
+                });
             }
         });
     Some(area.response.rect)
@@ -555,7 +621,7 @@ fn show_toast(ctx: &egui::Context, state: &super::UiState) {
         widgets::status_pill(ctx, egui::Align2::CENTER_CENTER, Vec2::ZERO, |ui| {
             ui.add(egui::Spinner::new().size(20.0));
             let title = widgets::display_title(title);
-            widgets::toast_text(ui, &tr!("library-opening", title = title));
+            widgets::toast_text(ui, &state.opening_text(&title));
         });
     } else if let Some((text, _)) = &state.toast {
         widgets::status_pill(ctx, egui::Align2::CENTER_CENTER, Vec2::ZERO, |ui| {
@@ -637,10 +703,8 @@ fn seek_row(
         };
         time(ui, position, Align::Min);
         if !(duration.is_finite() && duration > 0.0) {
-            let w = ui.available_width() - 68.0 - 14.0;
-            let hover = seek_bar(ui, w, state, pb, actions, picture_shown);
-            time(ui, duration, Align::Max);
-            return hover;
+            let w = ui.available_width();
+            return seek_bar(ui, w, state, pb, actions, picture_shown);
         }
         let length = fmt_time(duration);
         let left = format!("\u{2212}{}", fmt_time(duration - position));
@@ -907,6 +971,18 @@ fn transport(
     actions: &mut Vec<Action>,
 ) {
     let (step, loops) = (settings.seek_step, settings.loop_playlist);
+    let can_seek = pb.player.can_seek();
+    let skip_key = |ui: &mut egui::Ui, secs: f64, tip: &str| {
+        let key = ui
+            .add_enabled_ui(can_seek, |ui| skip_button(ui, secs))
+            .inner;
+        let tip = if can_seek {
+            tip
+        } else {
+            tr!("player-no-skipping")
+        };
+        key.tip(tip).clicked()
+    };
     let paused = pb.player.is_paused() || pb.player.state() == PlayerState::Ended;
     let centre_w = 52.0 + 56.0 + 72.0 + 56.0 + 52.0 + 4.0 * 12.0;
     let centre = egui::Rect::from_center_size(row.center(), Vec2::new(centre_w, row.height()));
@@ -917,10 +993,7 @@ fn transport(
     );
     mid.spacing_mut().item_spacing.x = 12.0;
     queue_key(&mut mid, queue, -1, loops, actions);
-    if skip_button(&mut mid, -step)
-        .tip(tr!("player-rewind"))
-        .clicked()
-    {
+    if skip_key(&mut mid, -step, tr!("player-rewind")) {
         actions.push(Action::SeekRelative(-step));
     }
     if play_button(&mut mid, paused)
@@ -933,10 +1006,7 @@ fn transport(
     {
         actions.push(Action::TogglePause);
     }
-    if skip_button(&mut mid, step)
-        .tip(tr!("player-forward"))
-        .clicked()
-    {
+    if skip_key(&mut mid, step, tr!("player-forward")) {
         actions.push(Action::SeekRelative(step));
     }
     queue_key(&mut mid, queue, 1, loops, actions);
@@ -1340,11 +1410,19 @@ fn seek_bar(
     actions: &mut Vec<Action>,
     picture_shown: bool,
 ) -> Option<SeekHover> {
-    let duration = pb.player.duration().max(0.001);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click_and_drag());
+    let known = pb.player.duration();
+    let duration = known.max(0.001);
+    // Of no known length, it has nowhere to point at.
+    let seeks = pb.player.can_seek() && known > 0.0;
+    let sense = if seeks {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), sense);
     // The held thumbstick is moving along it.
     let by_stick = state.scrub.is_some() && !resp.dragged();
-    let active = resp.hovered() || resp.dragged() || by_stick;
+    let active = seeks && (resp.hovered() || resp.dragged() || by_stick);
     let t = ui.ctx().animate_bool_with_time(resp.id, active, 0.12);
     let painter = ui.painter();
     let h = 8.0 + t * 4.0;
@@ -1365,13 +1443,17 @@ fn seek_bar(
         }
     }
     let pos = state.scrub.unwrap_or_else(|| pb.player.position());
-    let frac = (pos / duration).clamp(0.0, 1.0) as f32;
+    let frac = if known > 0.0 {
+        (pos / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
     let to_x = |f: f32| track.left() + track.width() * f;
     // Where the pointer settled on the bar, kept while it only trembles
     // there: the time, the preview and a click show and go there. The dot
     // itself stays on the ray. A drag follows the pointer.
     let held_id = resp.id.with("held");
-    let held = match resp.hover_pos().filter(|_| !resp.dragged()) {
+    let held = match resp.hover_pos().filter(|_| seeks && !resp.dragged()) {
         Some(p) => {
             let x = p.x.clamp(track.left(), track.right());
             let held = held_point(ui.data(|d| d.get_temp::<f32>(held_id)), x);
@@ -1407,6 +1489,12 @@ fn seek_bar(
             egui::pos2(x(end).max(x(start) + 3.0), track.bottom() + 7.0),
         );
         painter.rect_filled(part, egui::CornerRadius::same(1), theme::ACCENT_HOVER);
+    }
+    if !seeks {
+        if !pb.player.can_seek() {
+            resp.tip(tr!("player-no-skipping"));
+        }
+        return None;
     }
     let knob = egui::pos2(to_x(frac), track.center().y);
     widgets::knob(painter, knob, 8.0 + t * 4.0);

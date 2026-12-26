@@ -6,14 +6,24 @@
 //! read. Lookups by name are case-insensitive. Mismatched end tags are
 //! tolerated, since some media servers emit sloppy DIDL-Lite.
 
-use crate::error::{Error, Result};
-use crate::urlutil::html_unescape;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+/// Why a document could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XmlError(String);
+
+impl std::fmt::Display for XmlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for XmlError {}
+
 /// One XML element with its attributes, text and children.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Element {
+pub struct Element {
     /// Local name (no namespace prefix).
     pub name: String,
     /// Attributes by local name, values unescaped.
@@ -100,7 +110,7 @@ const MAX_DEPTH: usize = 256;
 
 /// Parses a document. The returned element is a nameless root whose
 /// children are the document's top-level elements.
-pub(crate) fn parse(xml: &str) -> Result<Element> {
+pub fn parse(xml: &str) -> Result<Element, XmlError> {
     let mut reader = Reader::from_str(xml);
     let config = reader.config_mut();
     config.check_end_names = false;
@@ -109,15 +119,14 @@ pub(crate) fn parse(xml: &str) -> Result<Element> {
     loop {
         let event = reader
             .read_event()
-            .map_err(|e| Error::parse("XML", format!("{e} at byte {}", reader.error_position())))?;
+            .map_err(|e| XmlError(format!("{e} at byte {}", reader.error_position())))?;
         match event {
             Event::Start(s) => {
                 // The stack holds the nameless root too.
                 if stack.len() > MAX_DEPTH {
-                    return Err(Error::parse(
-                        "XML",
-                        format!("elements nested more than {MAX_DEPTH} deep"),
-                    ));
+                    return Err(XmlError(format!(
+                        "elements nested more than {MAX_DEPTH} deep"
+                    )));
                 }
                 stack.push(element_from(&s));
             }
@@ -166,13 +175,13 @@ pub(crate) fn parse(xml: &str) -> Result<Element> {
     }
     let root = stack.pop().unwrap_or_default();
     if root.children.is_empty() {
-        return Err(Error::parse("XML", "no elements in document"));
+        return Err(XmlError("no elements in document".into()));
     }
     Ok(root)
 }
 
 /// Escapes text for inclusion in an XML element or attribute.
-pub(crate) fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -184,6 +193,53 @@ pub(crate) fn escape(s: &str) -> String {
             c => out.push(c),
         }
     }
+    out
+}
+
+/// Decodes the HTML entities found in directory listings: the five XML
+/// ones, `&nbsp;` and numeric references.
+pub fn html_unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        // Bytes, as twelve bytes in may fall inside a character.
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -231,6 +287,18 @@ mod tests {
         assert!(parse(&nested(MAX_DEPTH + 1)).is_err());
         // Never closed: a truncated document is closed up, not refused.
         assert!(parse(&"<a>".repeat(1_000_000)).is_err());
+    }
+
+    #[test]
+    fn unescapes_html() {
+        assert_eq!(
+            html_unescape("a &amp; b &lt;c&gt; &#39;d&#x27; &quot;"),
+            "a & b <c> 'd' \""
+        );
+        assert_eq!(html_unescape("AT&T &bogus; &"), "AT&T &bogus; &");
+        // Non-ASCII text right after an entity.
+        assert_eq!(html_unescape("&amp;日本語.mp4"), "&日本語.mp4");
+        assert_eq!(html_unescape("a&日本語;b"), "a&日本語;b");
     }
 
     #[test]

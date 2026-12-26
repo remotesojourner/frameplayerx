@@ -624,6 +624,7 @@ impl App {
         }
         self.publish_status();
         self.publish_details();
+        self.publish_cast();
     }
 
     /// What the server's intro, recap and credits markers offer at this
@@ -910,7 +911,8 @@ impl App {
         let slow_open = opening_hidden && self.open_started.elapsed() >= SLOW_OPEN;
         self.panels[TOAST].visible =
             (over_video && (live || self.ui.skipping_damaged)) || slow_open;
-        self.panels[SKIP].visible = over_video && self.ui.skip.is_some();
+        self.panels[SKIP].visible =
+            over_video && (self.ui.skip.is_some() || self.ui.cast_ask.is_some());
         // Said and gone: it doesn't come back when the library opens.
         if over_video && !live {
             self.ui.toast = None;
