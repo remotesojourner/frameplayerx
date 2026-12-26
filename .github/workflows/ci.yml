@@ -534,14 +534,16 @@ jobs:
           key: ${{ needs.installer-cache.outputs.key }}
 
   # The installers come from the cache whether or not this run built them.
+  # Without all of them there, as when GitHub has no Mac free, it is skipped:
+  # re-running the job that didn't finish runs it too.
   release:
     if: >-
       !cancelled()
       && needs.version.outputs.is_release == 'true'
       && needs.check.result == 'success'
       && needs.installer-cache.result == 'success'
-      && needs.installer.result != 'failure'
-      && needs.installer-save.result != 'failure'
+      && (needs.installer-cache.outputs.hit == 'true'
+      || needs.installer-save.result == 'success')
     needs: [version, check, installer-cache, installer, installer-save]
     runs-on: ubuntu-24.04
     # One at a time, so two runs can't publish the same version.

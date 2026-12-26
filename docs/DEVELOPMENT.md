@@ -917,7 +917,9 @@ stable tag.
   and the Desktop Mode installer, which is the Linux PC's as well, with its
   launchers.
 - **`frameplayerx-install` is rebuilt only when it changed**, else taken from
-  CI's cache, so a release doesn't wait for a macOS runner.
+  CI's cache, so a release doesn't wait for a macOS runner. When it did change
+  and GitHub has none free for 15 minutes, nothing is released: re-run the job
+  that didn't finish.
 
 ### Setting up once
 
