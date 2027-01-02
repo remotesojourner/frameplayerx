@@ -1607,9 +1607,9 @@ which opens `frame-control://`. The website's own pages link to that directly.
 ### Dependencies
 
 CI runs only GitHub's own Actions. Dependabot opens one pull request a month
-with the crates' compatible updates, Rust, the tools and the Actions. When a
-new Rust's clippy finds something, fix it on that branch. A breaking crate
-upgrade is made by hand.
+against `beta` with the crates' compatible updates, Rust, the tools and the
+Actions. When a new Rust's clippy finds something, fix it on that branch. A
+breaking crate upgrade is made by hand.
 
 ## Website and crash reports
 
