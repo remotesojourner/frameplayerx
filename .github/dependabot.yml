@@ -1,13 +1,15 @@
 # One pull request a month with the crates' compatible updates, the Rust
 # version (rust-toolchain.toml), the build tools (tools/requirements.txt)
-# and the Actions. CI tests it like any pull request; merging it releases,
-# as any merge to main does.
+# and the Actions. It goes to beta, where CI tests it like any pull request,
+# and reaches main with the next release. Dependabot reads this file only
+# from main, so a change to it goes straight to main.
 version: 2
 
 multi-ecosystem-groups:
   monthly:
     schedule:
       interval: monthly
+    target-branch: beta
     commit-message:
       prefix: build
       include: scope
