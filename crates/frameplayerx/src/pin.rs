@@ -10,7 +10,7 @@
 //!
 //! Settings keep a salted PBKDF2 hash, never the PIN.
 
-use ring::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
@@ -67,8 +67,8 @@ pub fn verify(stored: &str, pin: &str) -> bool {
     ) else {
         return false;
     };
-    ring::pbkdf2::verify(
-        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+    aws_lc_rs::pbkdf2::verify(
+        aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
         iterations,
         &salt,
         pin.as_bytes(),
@@ -79,8 +79,8 @@ pub fn verify(stored: &str, pin: &str) -> bool {
 
 fn derive(pin: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
     let mut out = [0u8; 32];
-    ring::pbkdf2::derive(
-        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+    aws_lc_rs::pbkdf2::derive(
+        aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
         NonZeroU32::new(iterations).unwrap_or(NonZeroU32::MIN),
         salt,
         pin.as_bytes(),

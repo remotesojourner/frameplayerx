@@ -14,7 +14,7 @@ workspace = true
 default = ["smb", "sftp", "nfs"]
 # Pure-Rust SMB2/3 client (smb2, on a tokio runtime of its own).
 smb = ["dep:smb2", "dep:tokio"]
-# Pure-Rust SSH and SFTP (russh with ring, on a tokio runtime of its own).
+# Pure-Rust SSH and SFTP (russh with aws-lc-rs, on a tokio runtime of its own).
 sftp = ["dep:russh", "dep:russh-sftp", "dep:tokio"]
 # Pure-Rust NFSv3 client (nfs3_client, on a tokio runtime of its own).
 nfs = ["dep:nfs3_client", "dep:tokio", "dep:libc"]
@@ -25,14 +25,14 @@ add-ons = ["dep:rquickjs", "dep:zip"]
 fp-core.workspace = true
 # Decrypts HLS streams' pieces.
 aes = "0.9"
+aws-lc-rs = "1"
 base64.workspace = true
 cbc = "0.2"
 log.workspace = true
 percent-encoding = "2.3"
-ring = "0.17"
 # TLS for sources is ours (see src/tls.rs), checked against the system's
 # trusted certificates.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde.workspace = true
 serde_json.workspace = true
@@ -43,7 +43,7 @@ url = "2.5"
 nfs3_client = { version = "0.9.1", features = ["tokio"], optional = true }
 rquickjs = { version = "0.15", optional = true }
 smb2 = { version = "0.45.2", optional = true }
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"], optional = true }
+russh = { version = "0.65", default-features = false, features = ["aws-lc-rs", "rsa"], optional = true }
 russh-sftp = { version = "3.0", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time"], optional = true }
 zip = { workspace = true, optional = true }

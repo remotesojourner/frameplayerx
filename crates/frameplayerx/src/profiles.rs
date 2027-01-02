@@ -253,7 +253,7 @@ pub fn create(name: &str, colour: u8) -> std::io::Result<Profile> {
 
 fn create_in(config: &Path, name: &str, colour: u8) -> std::io::Result<Profile> {
     let mut bytes = [0u8; 4];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| std::io::Error::other("no randomness for a profile's name"))?;
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let p = Profile {

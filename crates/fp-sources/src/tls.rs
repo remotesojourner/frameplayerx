@@ -1,4 +1,4 @@
-//! TLS for sources: rustls with the ring provider, checking certificates
+//! TLS for sources: rustls with the aws-lc-rs provider, checking certificates
 //! against the ones the system trusts, so new and withdrawn roots arrive with
 //! system updates, and fetching a certificate a server's chain leaves out, as
 //! browsers do. ureq can't take a verifier of our own, so this replaces the
@@ -141,7 +141,7 @@ fn client_config(insecure: bool) -> Option<Arc<ClientConfig>> {
 }
 
 fn build_config(insecure: bool) -> Option<Arc<ClientConfig>> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(rustls::ALL_VERSIONS)
         .ok()?;
@@ -483,7 +483,7 @@ mod tests {
     fn a_chain_that_leaves_out_its_link_to_a_trusted_root_is_filled_in() {
         let mut roots = RootCertStore::empty();
         roots.add(fixture("isrg-root-x1.pem")).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .unwrap();
