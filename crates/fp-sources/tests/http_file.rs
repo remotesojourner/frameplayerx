@@ -225,8 +225,11 @@ fn address_fallback_keeps_tls_sni_and_verification_after_dns_failure_or_tls_time
             .decode(KEY)
             .unwrap(),
     );
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = Arc::new(
-        rustls::ServerConfig::builder()
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key.into())
             .unwrap(),

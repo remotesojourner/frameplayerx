@@ -12,7 +12,7 @@
 //!   [`std::io::ErrorKind::Unsupported`].
 //! - A server that stops sending fails the read after the read timeout,
 //!   however long a stream has been running.
-//! - TLS is rustls with the ring provider, checking certificates against
+//! - TLS is rustls with the aws-lc-rs provider, checking certificates against
 //!   the ones the system trusts.
 
 use crate::cache::{CacheOptions, CacheStats, CachedSource, RangeBody, RangeFetch};

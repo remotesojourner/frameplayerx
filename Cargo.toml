@@ -55,7 +55,7 @@ socket2 = "0.6"
 tempfile = "3"
 thiserror = "2.0.18"
 tiny_http = "0.12"
-# No TLS by default; crates that need it add `rustls` (ring) and check
+# No TLS by default; crates that need it add `rustls` (aws-lc-rs) and check
 # certificates against the ones the system trusts, so there is no OpenSSL
 # anywhere in the tree.
 ureq = { version = "3.5", default-features = false }

@@ -13,6 +13,7 @@ pub mod prober;
 
 use crate::platform::drives::REMOVABLE_ROOT;
 use crate::settings::{HapticDeviceConfig, Settings};
+use aws_lc_rs::rand::SecureRandom;
 use fp_core::ByteSource;
 use fp_core::source::FileSource;
 use fp_core::sync::{read, write};
@@ -22,7 +23,6 @@ use fp_library::{Library, SUBTITLE_SCHEME, SubtitleStore};
 use fp_remote::{RemoteEvent, RemoteHub};
 use fp_sources::{Source, SourceConfig};
 use image_cache::ImageCache;
-use ring::rand::SecureRandom;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -587,7 +587,10 @@ fn device_id(path: &Path) -> String {
         }
     }
     let mut bytes = [0u8; 16];
-    if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
+    if aws_lc_rs::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .is_err()
+    {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());

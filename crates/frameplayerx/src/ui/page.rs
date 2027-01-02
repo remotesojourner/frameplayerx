@@ -1956,6 +1956,113 @@ pub fn prose(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// What a [`list_row`] was asked to do.
+#[derive(Clone, Copy, Default)]
+pub struct RowResponse {
+    pub on_screen: bool,
+    pub open: bool,
+    /// Its "…" was clicked.
+    pub more: bool,
+    pub up: bool,
+    pub down: bool,
+    pub remove: bool,
+}
+
+/// A video in an ordered list (Up next, a playlist).
+pub struct ListRow<'a> {
+    pub thumb: Option<&'a str>,
+    pub title: &'a str,
+    pub facts: &'a str,
+    /// It is the one playing: marked, and not to be taken out.
+    pub current: bool,
+    pub first: bool,
+    pub last: bool,
+    /// It has details, opened by its "…".
+    pub more: bool,
+}
+
+/// A [`ListRow`]: its picture, title and facts, with buttons on the right
+/// for its details, to move it up or down and to take it out. A click
+/// anywhere else opens it.
+pub fn list_row(ui: &mut egui::Ui, thumbs: &mut Thumbs, row: &ListRow) -> RowResponse {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return RowResponse::default();
+    }
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let fill = if row.current {
+        theme::SURFACE_2
+    } else {
+        theme::SURFACE.gamma_multiply(t)
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(14), fill);
+    if row.current {
+        let bar = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 16.0), Vec2::new(4.0, 56.0));
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), theme::ACCENT);
+    }
+    let pic = egui::Rect::from_min_size(rect.min + Vec2::new(14.0, 8.0), Vec2::new(128.0, 72.0));
+    picture(ui, thumbs, row.thumb, pic, 10, icons::FILM_STRIP);
+    // Buttons from the right: take out, down, up, details.
+    let mut out = RowResponse {
+        on_screen: true,
+        ..RowResponse::default()
+    };
+    let mut x = rect.right() - 12.0;
+    let mut button = |icon: &str, tip: &str, shown: bool, id: &str| -> bool {
+        x -= 48.0;
+        if !shown {
+            return false;
+        }
+        let r =
+            egui::Rect::from_center_size(egui::pos2(x + 24.0, rect.center().y), Vec2::splat(44.0));
+        let b = ui.interact(r, resp.id.with(id), Sense::click());
+        let h = ui.ctx().animate_bool_with_time(b.id, b.hovered(), 0.12);
+        ui.painter().circle_filled(
+            r.center(),
+            22.0,
+            Color32::from_white_alpha((10.0 + h * 20.0) as u8),
+        );
+        ui.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            icon,
+            theme::icon(22.0),
+            theme::TEXT_2.lerp_to_gamma(Color32::WHITE, h),
+        );
+        b.tip(tip).clicked()
+    };
+    out.remove = button(icons::X, tr!("queue-take-out"), !row.current, "remove");
+    out.down = button(icons::CARET_DOWN, tr!("queue-move-down"), !row.last, "down");
+    out.up = button(icons::CARET_UP, tr!("queue-move-up"), !row.first, "up");
+    out.more = button(icons::DOTS_THREE, tr!("jf-details"), row.more, "more");
+    let room = (x - pic.right() - 30.0).max(40.0);
+    let line = |text: &str, font: egui::FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat::simple(font, color),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        ui.fonts(|f| f.layout_job(job))
+    };
+    let title = line(row.title, theme::font(Weight::SemiBold, 18.0), theme::TEXT);
+    let facts = line(row.facts, theme::font(Weight::Regular, 15.0), theme::TEXT_2);
+    let left = pic.right() + 18.0;
+    ui.painter()
+        .galley(egui::pos2(left, rect.center().y - 24.0), title, theme::TEXT);
+    ui.painter().galley(
+        egui::pos2(left, rect.center().y + 3.0),
+        facts,
+        theme::TEXT_2,
+    );
+    out.open = resp.clicked() && !(out.more || out.up || out.down || out.remove);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2326,111 +2433,4 @@ mod tests {
         assert_eq!(rating(4.5), format!("{}  4.5", icons::STAR));
         assert_eq!(rating(8.0), format!("{}  8", icons::STAR));
     }
-}
-
-/// What a [`list_row`] was asked to do.
-#[derive(Clone, Copy, Default)]
-pub struct RowResponse {
-    pub on_screen: bool,
-    pub open: bool,
-    /// Its "…" was clicked.
-    pub more: bool,
-    pub up: bool,
-    pub down: bool,
-    pub remove: bool,
-}
-
-/// A video in an ordered list (Up next, a playlist).
-pub struct ListRow<'a> {
-    pub thumb: Option<&'a str>,
-    pub title: &'a str,
-    pub facts: &'a str,
-    /// It is the one playing: marked, and not to be taken out.
-    pub current: bool,
-    pub first: bool,
-    pub last: bool,
-    /// It has details, opened by its "…".
-    pub more: bool,
-}
-
-/// A [`ListRow`]: its picture, title and facts, with buttons on the right
-/// for its details, to move it up or down and to take it out. A click
-/// anywhere else opens it.
-pub fn list_row(ui: &mut egui::Ui, thumbs: &mut Thumbs, row: &ListRow) -> RowResponse {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 88.0), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return RowResponse::default();
-    }
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
-    let fill = if row.current {
-        theme::SURFACE_2
-    } else {
-        theme::SURFACE.gamma_multiply(t)
-    };
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(14), fill);
-    if row.current {
-        let bar = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 16.0), Vec2::new(4.0, 56.0));
-        ui.painter()
-            .rect_filled(bar, egui::CornerRadius::same(2), theme::ACCENT);
-    }
-    let pic = egui::Rect::from_min_size(rect.min + Vec2::new(14.0, 8.0), Vec2::new(128.0, 72.0));
-    picture(ui, thumbs, row.thumb, pic, 10, icons::FILM_STRIP);
-    // Buttons from the right: take out, down, up, details.
-    let mut out = RowResponse {
-        on_screen: true,
-        ..RowResponse::default()
-    };
-    let mut x = rect.right() - 12.0;
-    let mut button = |icon: &str, tip: &str, shown: bool, id: &str| -> bool {
-        x -= 48.0;
-        if !shown {
-            return false;
-        }
-        let r =
-            egui::Rect::from_center_size(egui::pos2(x + 24.0, rect.center().y), Vec2::splat(44.0));
-        let b = ui.interact(r, resp.id.with(id), Sense::click());
-        let h = ui.ctx().animate_bool_with_time(b.id, b.hovered(), 0.12);
-        ui.painter().circle_filled(
-            r.center(),
-            22.0,
-            Color32::from_white_alpha((10.0 + h * 20.0) as u8),
-        );
-        ui.painter().text(
-            r.center(),
-            Align2::CENTER_CENTER,
-            icon,
-            theme::icon(22.0),
-            theme::TEXT_2.lerp_to_gamma(Color32::WHITE, h),
-        );
-        b.tip(tip).clicked()
-    };
-    out.remove = button(icons::X, tr!("queue-take-out"), !row.current, "remove");
-    out.down = button(icons::CARET_DOWN, tr!("queue-move-down"), !row.last, "down");
-    out.up = button(icons::CARET_UP, tr!("queue-move-up"), !row.first, "up");
-    out.more = button(icons::DOTS_THREE, tr!("jf-details"), row.more, "more");
-    let room = (x - pic.right() - 30.0).max(40.0);
-    let line = |text: &str, font: egui::FontId, color: Color32| {
-        let mut job = egui::text::LayoutJob::single_section(
-            text.to_string(),
-            egui::TextFormat::simple(font, color),
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        ui.fonts(|f| f.layout_job(job))
-    };
-    let title = line(row.title, theme::font(Weight::SemiBold, 18.0), theme::TEXT);
-    let facts = line(row.facts, theme::font(Weight::Regular, 15.0), theme::TEXT_2);
-    let left = pic.right() + 18.0;
-    ui.painter()
-        .galley(egui::pos2(left, rect.center().y - 24.0), title, theme::TEXT);
-    ui.painter().galley(
-        egui::pos2(left, rect.center().y + 3.0),
-        facts,
-        theme::TEXT_2,
-    );
-    out.open = resp.clicked() && !(out.more || out.up || out.down || out.remove);
-    out
 }

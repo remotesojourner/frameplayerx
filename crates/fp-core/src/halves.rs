@@ -327,7 +327,7 @@ fn alike(a: &[f32], b: &[f32]) -> Option<f32> {
             found += usize::from(same);
         }
     }
-    (blocks >= MIN_BLOCKS).then(|| found as f32 / blocks as f32)
+    (blocks >= MIN_BLOCKS).then_some(found as f32 / blocks as f32)
 }
 
 #[cfg(test)]
