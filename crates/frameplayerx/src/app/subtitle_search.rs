@@ -745,7 +745,7 @@ fn persist_download(
     {
         return Err(Error::InvalidSubtitle);
     }
-    let hash = ring::digest::digest(&ring::digest::SHA256, &download.bytes);
+    let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &download.bytes);
     let mut checksum = String::with_capacity(64);
     for byte in hash.as_ref() {
         use std::fmt::Write;

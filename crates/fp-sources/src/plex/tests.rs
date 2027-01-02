@@ -1,10 +1,10 @@
 //! Renewal across the account and server boundaries, without live credentials.
 
 use super::*;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::Ed25519KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ring::rand::SystemRandom;
-use ring::signature::Ed25519KeyPair;
 use serde_json::json;
 
 use crate::test_server::{TestServer, resp};

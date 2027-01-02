@@ -381,7 +381,7 @@ impl Decoder {
     /// lasting `frame_duration`. Ends at the first frame kept, or a flush.
     pub(crate) fn skip_before(&mut self, target: f64, frame_duration: f64) {
         let tb = crate::q2d(self.time_base);
-        let skip = (tb > 0.0).then(|| Skip {
+        let skip = (tb > 0.0).then_some(Skip {
             target: (target + self.origin) / tb,
             frame_duration: frame_duration / tb,
             start: self.origin / tb,

@@ -388,7 +388,7 @@ impl Counters {
 
     fn since(&self, prev: &Counters) -> Sample {
         let secs = self.at.duration_since(prev.at).as_secs_f64().max(1e-3);
-        let pct = |part: f64, whole: f64| (whole > 0.0).then(|| (100.0 * part / whole) as f32);
+        let pct = |part: f64, whole: f64| (whole > 0.0).then_some((100.0 * part / whole) as f32);
         let cpu = match (self.cpu, prev.cpu) {
             (Some((b, t)), Some((pb, pt))) => {
                 pct(b.saturating_sub(pb) as f64, t.saturating_sub(pt) as f64)

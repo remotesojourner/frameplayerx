@@ -21,6 +21,8 @@ add-ons = ["fp-sources/add-ons"]
 # Tells which of the system's fonts egui can read: it panics on others.
 ab_glyph = "0.2.32"
 ash.workspace = true
+# Source PIN protection PBKDF2 hashing.
+aws-lc-rs = "1"
 # Subtitle text: shaping, right-to-left lines and font fallback for every
 # script, which egui's text lacks.
 cosmic-text = "0.19"
@@ -44,8 +46,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 libc.workspace = true
 libloading.workspace = true
 log.workspace = true
-# Source PIN protection PBKDF2 hashing.
-ring = "0.17"
 rust-embed = "8"
 serde.workspace = true
 serde_json.workspace = true

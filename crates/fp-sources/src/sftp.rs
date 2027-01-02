@@ -5,7 +5,7 @@
 //!
 //! This uses [`russh`](https://crates.io/crates/russh) and
 //! [`russh-sftp`](https://crates.io/crates/russh-sftp), pure Rust with
-//! `ring` for the cryptography. They are async, so the blocking calls here
+//! `aws-lc-rs` for the cryptography. They are async, so the blocking calls here
 //! run them on a small tokio runtime of their own, as SMB does. RSA is
 //! in for RSA keys, which PuTTYgen makes by default. Build with
 //! `--no-default-features` to leave SFTP out; [`SftpSource::new`] then fails
@@ -1354,9 +1354,11 @@ mod server_tests {
     use std::time::Duration;
 
     fn random<const N: usize>() -> [u8; N] {
-        use ring::rand::SecureRandom;
+        use aws_lc_rs::rand::SecureRandom;
         let mut bytes = [0; N];
-        ring::rand::SystemRandom::new().fill(&mut bytes).unwrap();
+        aws_lc_rs::rand::SystemRandom::new()
+            .fill(&mut bytes)
+            .unwrap();
         bytes
     }
 
@@ -1905,8 +1907,8 @@ mod server_tests {
         ] {
             string(&mut mac_data, field);
         }
-        let mac = ring::hmac::sign(
-            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[]),
+        let mac = aws_lc_rs::hmac::sign(
+            &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &[]),
             &mac_data,
         );
         let lines = |bytes: &[u8]| {
